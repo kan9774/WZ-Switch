@@ -1,0 +1,3 @@
+# Perfil de ejemplo estilo AutoEq: un solo PK +6 dB a 1 kHz, sin preamp.
+# El pico de la grilla queda <= 6.0 dB, asi que el preamp necesario es -6.0.
+Filter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41

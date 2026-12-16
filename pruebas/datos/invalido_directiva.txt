@@ -1,0 +1,3 @@
+# Archivo con una directiva que no existe en Equalizer APO.
+Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.41
+MiDirectiva: algo raro

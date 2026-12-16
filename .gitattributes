@@ -1,0 +1,5 @@
+# Fija LF en el árbol de trabajo (evita conversión CRLF en Windows)
+* text=auto eol=lf
+*.exe binary
+*.ico binary
+*.png binary

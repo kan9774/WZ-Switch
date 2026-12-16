@@ -1,0 +1,25 @@
+# Entorno virtual de Python
+.venv/
+
+# Cachés de Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Escrituras temporales / atómicas
+*.tmp
+
+# Build de PyInstaller (Paso 5)
+build/
+dist/
+
+# Caché interna del agente (registro de skills)
+.atl/
+
+# Instaladores de terceros (binarios, no son fuente)
+vendor/*.exe
+
+# Archivos del sistema operativo
+Thumbs.db
+Desktop.ini

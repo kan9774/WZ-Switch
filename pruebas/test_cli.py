@@ -1,0 +1,140 @@
+"""Pruebas de la CLI (S10). Solo carpetas temporales; COM y registro simulados."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from wzswitch import cli
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    config_dir = tmp_path / "config"
+    data_dir = tmp_path / "data"
+    config_dir.mkdir()
+    (config_dir / "config.txt").write_bytes(b"# config original\n")
+    return str(config_dir), str(data_dir)
+
+
+def _argv(cfg, *extra):
+    config_dir, data_dir = cfg
+    return ["--config-dir", config_dir, "--data-dir", data_dir, *extra]
+
+
+# --- estado ---
+
+
+def test_estado_json(cfg, capsys):
+    codigo = cli.main(_argv(cfg, "--json", "estado"))
+    assert codigo == 0
+    datos = json.loads(capsys.readouterr().out)
+    assert datos["ok"] is True
+    assert datos["codigo"] == "ok"
+    assert datos["datos"]["version"] == 1
+
+
+def test_estado_texto(cfg, capsys):
+    codigo = cli.main(_argv(cfg, "estado"))
+    assert codigo == 0
+    assert "EQ encendido" in capsys.readouterr().out
+
+
+# --- perfiles ---
+
+
+def test_perfiles_listar_json(cfg, capsys):
+    codigo = cli.main(_argv(cfg, "--json", "perfiles", "listar"))
+    assert codigo == 0
+    datos = json.loads(capsys.readouterr().out)
+    assert datos["ok"] is True
+    assert any(p["archivo"] == "Juego.txt" for p in datos["datos"])
+
+
+def test_perfiles_listar_texto(cfg, capsys):
+    codigo = cli.main(_argv(cfg, "perfiles", "listar"))
+    assert codigo == 0
+    assert "Juego.txt" in capsys.readouterr().out
+
+
+def test_perfiles_aplicar(cfg, capsys):
+    codigo = cli.main(_argv(cfg, "perfiles", "aplicar", "Juego.txt"))
+    assert codigo == 0
+    config = (Path(cfg[0]) / "config.txt").read_text(encoding="utf-8")
+    assert config == "Include: wzswitch\\Juego.txt\n"
+
+
+def test_perfiles_aplicar_inexistente_devuelve_validacion(cfg, capsys):
+    codigo = cli.main(_argv(cfg, "perfiles", "aplicar", "NoExiste.txt"))
+    assert codigo == 4
+
+
+def test_perfiles_eliminar_incluido_devuelve_error(cfg, capsys):
+    cli.main(_argv(cfg, "perfiles", "listar"))  # siembra y sincroniza catálogo
+    codigo = cli.main(_argv(cfg, "perfiles", "eliminar", "Juego.txt"))
+    assert codigo == 1  # error: los incluidos no se eliminan
+    assert "incluidos" in capsys.readouterr().out.lower()
+
+
+def test_perfiles_importar_mantener(cfg, capsys, datos_dir):
+    origen = str(datos_dir / "autoeq_valido.txt")
+    codigo = cli.main(_argv(cfg, "perfiles", "importar", origen, "--preamp", "mantener"))
+    assert codigo == 0
+    assert (Path(cfg[0]) / "wzswitch" / "autoeq_valido.txt").exists()
+
+
+def test_perfiles_importar_preguntar_pide_confirmacion(cfg, capsys, datos_dir):
+    origen = str(datos_dir / "autoeq_valido.txt")
+    codigo = cli.main(
+        _argv(cfg, "--json", "perfiles", "importar", origen, "--preamp", "preguntar")
+    )
+    assert codigo == 2  # requiere_confirmacion
+    datos = json.loads(capsys.readouterr().out)
+    assert datos["codigo"] == "requiere_confirmacion"
+    assert datos["datos"]["motivo"] == "preamp"
+
+
+# --- deshacer ---
+
+
+def test_deshacer_sin_respaldos(cfg, capsys):
+    codigo = cli.main(_argv(cfg, "--json", "deshacer"))
+    assert codigo == 0
+    datos = json.loads(capsys.readouterr().out)
+    assert datos["datos"]["deshizo"] is False
+
+
+# --- salidas (registro y COM simulados; nunca se toca el audio real) ---
+
+
+def test_salidas_listar_simulado(cfg, capsys, monkeypatch):
+    import wzswitch.dispositivos as disp
+
+    monkeypatch.setattr(
+        disp,
+        "_listar_render_desde_registro",
+        lambda: [
+            {
+                "guid": "{AAA}",
+                "state": 1,
+                "props": {disp._PKEY_NOMBRE_VISIBLE: "Salida A"},
+                "fx": {},
+            }
+        ],
+    )
+    monkeypatch.setattr(disp, "_salida_predeterminada_com", lambda: "{AAA}")
+
+    codigo = cli.main(_argv(cfg, "--json", "salidas", "listar"))
+    assert codigo == 0
+    datos = json.loads(capsys.readouterr().out)
+    assert len(datos["datos"]) == 1
+    assert datos["datos"][0]["guid"] == "{AAA}"
+    assert datos["datos"][0]["es_predeterminada"] is True
+
+
+def test_salidas_usar_simulado(cfg, capsys, monkeypatch):
+    import wzswitch.dispositivos as disp
+
+    monkeypatch.setattr(disp, "_ejecutar_powershell", lambda script: "OK")
+    codigo = cli.main(_argv(cfg, "salidas", "usar", "{AAA}"))
+    assert codigo == 0

@@ -1,0 +1,4 @@
+# Perfil valido con dos cortes y un refuerzo leve, sin linea Preamp.
+Filter 1: ON PK Fc 63 Hz Gain -3 dB Q 1.41
+Filter 2: ON PK Fc 250 Hz Gain -2 dB Q 1.41
+Filter 3: ON PK Fc 4000 Hz Gain 2 dB Q 1.41

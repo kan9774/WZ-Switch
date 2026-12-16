@@ -1,0 +1,8 @@
+Colocá aquí el instalador oficial de Equalizer APO (no se versiona: binario
+de terceros, ~12 MB):
+
+  EqualizerAPO-x64-1.4.2.exe   (o EqualizerAPO64-1.4.2.exe)
+
+Descarga: https://sourceforge.net/projects/equalizerapo/
+
+WZ Switch lo busca con el patrón EqualizerAPO*.exe al instalar (Paso 4).

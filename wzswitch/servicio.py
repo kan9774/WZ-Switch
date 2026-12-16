@@ -1,0 +1,227 @@
+"""Capa de servicio: orquesta la lógica de negocio para la UI y la CLI (S10).
+
+Cada operación de escritura devuelve un `Resultado`. Las operaciones de lectura
+devuelven datos planos (`dict`/`list`). El estado se carga de `estado.json` y se
+guarda de forma atómica; `config_apo`, `importar` y `eliminar` ya guardan el
+estado cuando la operación tiene éxito.
+
+Los incluidos se siembran "best effort" antes de listar o aplicar: en una
+instalación real con `C:\\Program Files` eso puede fallar por permisos (lo resuelve
+el asistente de primer uso del Paso 4); en pruebas con `--config-dir` temporal la
+siembra funciona y los incluidos aparecen.
+"""
+
+from pathlib import Path
+
+from . import config_apo, eliminar as eliminar_mod, importar as importar_mod
+from .catalogo import listar_perfiles as _listar_crudo
+from .dispositivos import listar_salidas as _listar_salidas_crudo
+from .dispositivos import aplicar_salida as _aplicar_salida
+from .estado import cargar_estado, guardar_estado
+from .modelos import resultado_confirmacion, resultado_error, resultado_ok
+from .perfiles import (
+    es_incluido_conocido,
+    parsear_archivo,
+    sembrar_incluidos,
+)
+
+_PLANO = "Plano.txt"
+
+
+def _resolver_estado(rutas, estado):
+    return estado if estado is not None else cargar_estado(rutas)
+
+
+def _asegurar_incluidos(rutas) -> None:
+    """Siembra los incluidos si se puede; nunca lanza."""
+    if rutas.perfiles_dir is None:
+        return
+    try:
+        sembrar_incluidos(rutas)
+    except (ValueError, PermissionError, OSError):
+        pass
+
+
+def _perfil_existe(rutas, archivo: str) -> bool:
+    if rutas.perfiles_dir is None or not archivo:
+        return False
+    return (Path(rutas.perfiles_dir) / archivo).is_file()
+
+
+def _tiene_filtros(rutas, archivo: str) -> bool:
+    if not _perfil_existe(rutas, archivo):
+        return False
+    try:
+        perfil = parsear_archivo(Path(rutas.perfiles_dir) / archivo)
+    except (OSError, ValueError):
+        return False
+    return any(filtro.activo for filtro in perfil.filtros)
+
+
+# ---------------------------------------------------------------------------
+# Lectura
+# ---------------------------------------------------------------------------
+
+def obtener_estado(rutas, estado=None) -> dict:
+    """Devuelve el estado actual como `dict`."""
+    return _resolver_estado(rutas, estado)
+
+
+def listar_perfiles(rutas, estado=None) -> list:
+    """Lista de perfiles ordenada, marcando `activo` y `es_ultimo`."""
+    _asegurar_incluidos(rutas)
+    estado = _resolver_estado(rutas, estado)
+    perfiles = _listar_crudo(rutas)
+    activo = estado.get("perfil_activo")
+    ultimo = estado.get("ultimo_perfil")
+    for perfil in perfiles:
+        perfil["activo"] = perfil["archivo"] == activo
+        perfil["es_ultimo"] = perfil["archivo"] == ultimo
+    return perfiles
+
+
+def listar_salidas(rutas) -> list:
+    """Lista de salidas de audio activas (`Salida`)."""
+    return _listar_salidas_crudo(rutas)
+
+
+# ---------------------------------------------------------------------------
+# Escritura
+# ---------------------------------------------------------------------------
+
+def aplicar_perfil(rutas, archivo: str, forzar: bool = False, estado=None):
+    _asegurar_incluidos(rutas)
+    estado = _resolver_estado(rutas, estado)
+    return config_apo.aplicar_perfil_a_config(rutas, estado, archivo, forzar=forzar)
+
+
+def deshacer(rutas, forzar: bool = False, estado=None):
+    estado = _resolver_estado(rutas, estado)
+    return config_apo.deshacer(rutas, estado, forzar=forzar)
+
+
+def importar_perfil(
+    rutas,
+    origen,
+    nombre=None,
+    modelo=None,
+    preamp: str = "preguntar",
+    aplicar: bool = False,
+    forzar: bool = False,
+    estado=None,
+):
+    """Importa un perfil y, si `aplicar`, lo aplica de inmediato.
+
+    Si la aplicación pide confirmación (config modificado por fuera), informa que
+    quedó importado pero no aplicado con `codigo="requiere_confirmacion"` y
+    `datos["importado"]=True`.
+    """
+    _asegurar_incluidos(rutas)
+    estado = _resolver_estado(rutas, estado)
+    resultado = importar_mod.importar_perfil(
+        rutas, origen, nombre=nombre, modelo=modelo, preamp=preamp
+    )
+    if not resultado.ok:
+        return resultado
+
+    archivo = (resultado.datos or {}).get("archivo")
+    if not aplicar:
+        return resultado_ok(
+            f"Perfil {archivo} importado.", {"importado": True, "archivo": archivo}
+        )
+
+    aplicacion = config_apo.aplicar_perfil_a_config(rutas, estado, archivo, forzar=forzar)
+    if aplicacion.ok:
+        return resultado_ok(
+            f"Perfil {archivo} importado y aplicado.",
+            {"importado": True, "aplicado": True, "archivo": archivo},
+        )
+    if aplicacion.codigo == "requiere_confirmacion":
+        datos = dict(aplicacion.datos or {})
+        datos["importado"] = True
+        datos["archivo"] = archivo
+        return resultado_confirmacion(
+            f"Perfil {archivo} importado pero no aplicado. {aplicacion.mensaje}", datos
+        )
+    return resultado_error(
+        f"Perfil {archivo} importado pero no aplicado. {aplicacion.mensaje}",
+        aplicacion.codigo,
+        {"importado": True, "archivo": archivo},
+    )
+
+
+def eliminar_perfil(rutas, archivo: str, forzar: bool = False, estado=None):
+    estado = _resolver_estado(rutas, estado)
+    return eliminar_mod.eliminar_perfil(rutas, estado, archivo, forzar=forzar)
+
+
+def elegir_salida(rutas, guid: str, estado=None):
+    """Cambia la salida predeterminada y, si tiene éxito, guarda `estado.salida`."""
+    estado = _resolver_estado(rutas, estado)
+    resultado = _aplicar_salida(guid, rutas)
+    if not resultado.ok:
+        return resultado  # no se toca el estado
+    estado["salida"] = guid
+    guardar_estado(rutas, estado)
+    return resultado
+
+
+def encender_eq(rutas, forzar: bool = False, estado=None):
+    """Activa el EQ con el último perfil válido, si no `Juego.txt`, si no el primero con filtros."""
+    _asegurar_incluidos(rutas)
+    estado = _resolver_estado(rutas, estado)
+
+    ultimo = estado.get("ultimo_perfil")
+    objetivo = None
+    if ultimo and ultimo != _PLANO and _tiene_filtros(rutas, ultimo):
+        objetivo = ultimo
+    elif _perfil_existe(rutas, "Juego.txt"):
+        objetivo = "Juego.txt"
+    else:
+        for perfil in _listar_crudo(rutas):
+            if perfil["archivo"] == _PLANO:
+                continue
+            if _tiene_filtros(rutas, perfil["archivo"]):
+                objetivo = perfil["archivo"]
+                break
+
+    if objetivo is None:
+        return resultado_error("No hay ningún perfil con filtros para activar.")
+
+    return config_apo.aplicar_perfil_a_config(rutas, estado, objetivo, forzar=forzar)
+
+
+def apagar_eq(rutas, forzar: bool = False, estado=None):
+    """Apaga el EQ aplicando `Plano.txt`; si ya está apagado, no escribe nada."""
+    _asegurar_incluidos(rutas)
+    estado = _resolver_estado(rutas, estado)
+    if not estado.get("eq_encendido"):
+        return resultado_ok("El EQ ya está apagado.", {"encendido": False})
+    return config_apo.aplicar_perfil_a_config(rutas, estado, _PLANO, forzar=forzar)
+
+
+def alternar_eq(rutas, forzar: bool = False, estado=None):
+    estado = _resolver_estado(rutas, estado)
+    if estado.get("eq_encendido"):
+        return apagar_eq(rutas, forzar=forzar, estado=estado)
+    return encender_eq(rutas, forzar=forzar, estado=estado)
+
+
+def siguiente_perfil(rutas, forzar: bool = False, estado=None):
+    """Cicla al siguiente perfil de la lista (con vuelta al inicio) y lo aplica."""
+    _asegurar_incluidos(rutas)
+    estado = _resolver_estado(rutas, estado)
+    perfiles = _listar_crudo(rutas)
+    if not perfiles:
+        return resultado_error("No hay perfiles para ciclar.")
+
+    nombres = [p["archivo"] for p in perfiles]
+    actual = estado.get("perfil_activo")
+    if actual in nombres:
+        indice = nombres.index(actual)
+    elif estado.get("ultimo_perfil") in nombres:
+        indice = nombres.index(estado.get("ultimo_perfil"))
+    else:
+        indice = -1
+    siguiente = nombres[(indice + 1) % len(nombres)]
+    return config_apo.aplicar_perfil_a_config(rutas, estado, siguiente, forzar=forzar)
