@@ -48,6 +48,8 @@ S13 (definición de terminado, prompt 01): `python -m pytest -q` en verde; prueb
 
 L1 (usuario, verbatim): «Leé PROMPTS\00-contexto-maestro.md, ESPECIFICACION.md y PROMPTS\01-paso-1-logica-cli.md. Ejecutá solamente el Paso 1. Al terminar, resumí y comienza, no esperes mi aprobacion, se que lo dice en cada prompts pero saltealo y continua, proba la app y dame algo ya pulido»
 
+L2 (usuario, verbatim): «crea un nuevo main en git y subelo al proyecto, para que te quede mas como seguir y consultar» — y después: «despues de subir para un poco, vamos a analizar».
+
 Decisiones:
 - D1: el usuario sobreescribe el «Pará ahí» de cada prompt: se continúa por los pasos 2-6 sin esperar aprobación, probando y puliendo.
 - D2: regla 8 del prompt 00 rige: no hay `git commit` (además el repo no tiene git).
@@ -55,3 +57,4 @@ Decisiones:
 - D4: `deshacer` sin respaldos devuelve `codigo="ok"` con mensaje «No hay cambios para deshacer.» y `datos={"deshizo": false}`.
 - D5 (verificación Paso 1, RDD assess): el proyecto no tiene git (D2), por lo que la revisión nativa no puede establecer un candidato (`untracked files require an explicit declaration`); el assess devuelve riesgo **medio**, `nativeRisk: unassessable`, plan **writerSelfVerification sin verificador independiente** (ningún ítem de alto riesgo escalado). La autoverificación se cumple con 138 tests en verde + prueba manual de CLI.
 - D6 (fixes del Paso 1, verificados): `_escribir_atomico` y la escritura de perfiles importados usan `write_bytes(...encode("utf-8"))` (no `write_text`) para que el contenido en disco coincida con el hash del estado en Windows (evita la conversión LF→CRLF que hacía que `deshacer` pidiera confirmación siempre). `importar` distingue `nombre=None` (deriva del origen) de `nombre=""` (→ `Perfil importado.txt`). `eliminar` resetea `ultimo_perfil="Plano.txt"` solo si era el archivo eliminado (condicional, ESPECIFICACION 6).
+- D7 (git, el usuario lo autoriza — reemplaza D2): repo local en rama `main` (el `master` inicial no tenía commits). `.gitignore` excluye `.venv/` (713 MB), cachés de Python, `.atl/` y `vendor/*.exe` (instalador de 12 MB); `.gitattributes` fija `eol=lf`. Commit inicial `50a99d4` = base del Paso 1 (44 archivos, 138 tests en verde). Repo privado `kan9774/WZ-Switch` en GitHub, `main` pusheado a `origin` (en sync). Con git, el candidato RDD ahora sí es assessable (deja de ser `unassessable` por untracked).
