@@ -240,6 +240,22 @@ public class PolicyClient { }
 
 [ComImport, Guid("%(iid)s"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IPolicyConfigD {
+    // Ranuras 3-10 de la vtable: reservadas. Sólo existen para que
+    // SetDefaultEndpoint quede en la ranura 13 (base 0), verificado contra la
+    // definición de IPolicyConfig de pycaw (api/policyconfig/__init__.py).
+    [PreserveSig] int UnusedN0();
+    [PreserveSig] int UnusedN1();
+    [PreserveSig] int UnusedN2();
+    [PreserveSig] int UnusedN3();
+    [PreserveSig] int UnusedN4();
+    [PreserveSig] int UnusedN5();
+    [PreserveSig] int UnusedN6();
+    [PreserveSig] int UnusedN7();
+    // Ranuras 11-12.
+    [PreserveSig] int GetPropertyValue(IntPtr pKey, IntPtr pPropertyStore);
+    [PreserveSig] int SetPropertyValue(IntPtr pKey, IntPtr pPropertyStore);
+    // Ranura 13: HRESULT SetDefaultEndpoint(LPCWSTR pwstrDeviceId, DWORD role);
+    // role 0 = eConsole, 1 = eMultimedia (el 2 = eCommunications nunca se usa).
     [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, int role);
 }
 
@@ -312,7 +328,8 @@ def listar_salidas(rutas) -> list:
 def aplicar_salida(guid: str, rutas=None):
     """Pone `guid` como salida predeterminada de consola (0) y multimedia (1).
 
-    Usa `IPolicyConfig::SetDefaultEndpoint` en un subproceso aislado; nunca toca
+    Usa `IPolicyConfig::SetDefaultEndpoint` (ranura 13 de la vtable, verificada
+    contra la definición de pycaw) en un subproceso aislado; nunca toca
     el rol de comunicaciones (2). Si falla, devuelve un `Resultado` de error sin
     cambiar el estado (el llamador decide).
     """
