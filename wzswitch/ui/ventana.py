@@ -305,9 +305,9 @@ class Ventana(QMainWindow):
         if ruta is None or not ruta.exists():
             self.mostrar_estado("No se encontró el archivo del perfil.", "error")
             return
-        self._abrir_editor(str(ruta))
+        self._abrir_editor(str(ruta), self._nombre_perfil(destino))
 
-    def _abrir_editor(self, ruta):
+    def _abrir_editor(self, ruta, nombre):
         """Abre `ruta` con el bloc de notas; si falla, con el archivo predeterminado."""
         notepad = os.path.join(
             os.environ.get("SystemRoot", r"C:\Windows"), "notepad.exe"
@@ -322,7 +322,11 @@ class Ventana(QMainWindow):
             except (OSError, AttributeError):
                 lanzado = False
         if lanzado:
-            self.mostrar_estado("Perfil abierto en el editor.", "ok")
+            self.mostrar_estado(
+                f"Se abrió «{nombre}» en el Bloc de notas. "
+                "Guardá y APO lo aplica solo.",
+                "ok",
+            )
         else:
             self.mostrar_estado("No se pudo abrir el editor.", "error")
 
@@ -385,7 +389,22 @@ class Ventana(QMainWindow):
                 resultado = servicio.deshacer(self._rutas, forzar=True)
             if resultado.ok:
                 self.refrescar()
-                self.mostrar_estado("Se restauró la configuración anterior.", "ok")
+                datos = resultado.datos or {}
+                if not datos.get("deshizo", True):
+                    # Sin nada que deshacer: el mensaje lo pone el servicio.
+                    self.mostrar_estado(
+                        resultado.mensaje or "No hay cambios para deshacer.", "ok"
+                    )
+                else:
+                    perfil = self._perfil_activo()
+                    if perfil:
+                        self.mostrar_estado(
+                            f"Se restauró «{self._nombre_perfil(perfil)}»", "ok"
+                        )
+                    else:
+                        self.mostrar_estado(
+                            "Se restauró la configuración anterior.", "ok"
+                        )
             else:
                 self.refrescar()
                 self.mostrar_estado(
@@ -415,9 +434,12 @@ class Ventana(QMainWindow):
         except Exception:
             hay_respaldos = False
 
-        self._btn_importar.setEnabled(bool(self._rutas.perfiles_dir))
+        hay_perfiles = bool(self._rutas.perfiles_dir)
+        self._btn_importar.setEnabled(hay_perfiles)
         self._btn_importar.setToolTip(
             "Importar un perfil de AutoEq o Equalizer APO (.txt)"
+            if hay_perfiles
+            else "Falta configurar el EQ"
         )
 
         ruta_activo = self._ruta_perfil(activo) if activo else None
@@ -667,13 +689,7 @@ class Ventana(QMainWindow):
         self._operando = True
         self._establecer_tarjetas_habilitadas(False)
         try:
-            nombre = self._nombre_perfil(archivo)
-            salida = self._nombre_salida_actual()
-            if salida:
-                mensaje_ok = f"Perfil «{nombre}» aplicado · Salida: {salida}"
-            else:
-                mensaje_ok = f"Perfil «{nombre}» aplicado."
-            self._aplicar_con_confirmacion(archivo, mensaje_ok)
+            self._aplicar_con_confirmacion(archivo)
         finally:
             self._operando = False
             self._establecer_tarjetas_habilitadas(True)
@@ -696,14 +712,23 @@ class Ventana(QMainWindow):
             resultado = servicio.aplicar_perfil(self._rutas, archivo, forzar=True)
         if resultado.ok:
             self.refrescar()
-            if mensaje_ok:
-                self.mostrar_estado(mensaje_ok, "ok")
+            if mensaje_ok is None:
+                mensaje_ok = self._mensaje_aplicado(archivo)
+            self.mostrar_estado(mensaje_ok, "ok")
             return True
         self.refrescar()
         self.mostrar_estado(
             resultado.mensaje or "No se pudo aplicar el perfil.", "error"
         )
         return False
+
+    def _mensaje_aplicado(self, archivo) -> str:
+        """«Perfil «X» aplicado» y, si se conoce, la salida actual."""
+        nombre = self._nombre_perfil(archivo)
+        salida = self._nombre_salida_actual()
+        if salida:
+            return f"Perfil «{nombre}» aplicado · Salida: {salida}"
+        return f"Perfil «{nombre}» aplicado."
 
     def _al_menu_contextual(self, archivo, punto):
         """Menú de una tarjeta: «Editar» y, si es importado, «Eliminar»."""
@@ -739,11 +764,15 @@ class Ventana(QMainWindow):
             evento.ignore()
 
     def dropEvent(self, evento):
+        """Con uno o varios `.txt`, importa el primero; sin ninguno, lo indica."""
         rutas = self._archivos_txt_de_mime(evento.mimeData())
-        if len(rutas) == 1:
+        if rutas:
             self._importar_desde(rutas[0])
             evento.acceptProposedAction()
         else:
+            self.mostrar_estado(
+                "Soltá un archivo .txt de Equalizer APO o AutoEq", "aviso"
+            )
             evento.ignore()
 
     def _al_cambiar_eq(self, encendido: bool):

@@ -9,7 +9,9 @@ al importar, eliminar activo, deshacer) y los estados de los botones según
 perfil incluido/importado/activo (PROMPTS 03 §3, ESPECIFICACION 6 y 10).
 
 No se toca hardware: salidas y APO simulados, `gestor_atajos=None` y los
-diálogos modales reemplazados por helpers parcheados.
+diálogos modales reemplazados por helpers parcheados; los tres diálogos de
+decisión se prueban además ejecutando su QMessageBox real (offscreen) con un
+clic programado.
 """
 
 import os
@@ -17,9 +19,15 @@ from pathlib import Path
 
 import pytest
 
-from PySide6.QtCore import QPoint, QMimeData, Qt, QUrl
+from PySide6.QtCore import QPoint, QMimeData, Qt, QUrl, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QRadioButton
+from PySide6.QtWidgets import (
+    QApplication,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+)
 
 from wzswitch import servicio
 from wzswitch.modelos import Salida
@@ -300,6 +308,38 @@ def _mime_con(*archivos):
     return mime
 
 
+def _ejecutar_con_clic(fn, *args, boton):
+    """Ejecuta `fn(*args)` con su QMessageBox real y clica el botón `boton`.
+
+    Un `QTimer.singleShot` hace clic cuando el cuadro ya está modal (offscreen).
+    Devuelve `(resultado, cuadro, error)`; si el botón no existe, se registra
+    el error y se cierra el cuadro para no colgar la prueba.
+    """
+    capturado = {}
+
+    def _clic():
+        cuadro = QApplication.activeModalWidget()
+        capturado["cuadro"] = cuadro
+        if not isinstance(cuadro, QMessageBox):
+            capturado["error"] = f"widget modal inesperado: {cuadro!r}"
+            return
+        botones = cuadro.findChildren(QPushButton)
+        elegido = next((b for b in botones if b.text() == boton), None)
+        if elegido is None:
+            capturado["error"] = [b.text() for b in botones]
+            cuadro.reject()
+            return
+        elegido.click()
+
+    QTimer.singleShot(0, _clic)
+    resultado = fn(*args)
+    return resultado, capturado.get("cuadro"), capturado.get("error")
+
+
+def _textos_botones(cuadro):
+    return sorted(b.text() for b in cuadro.findChildren(QPushButton))
+
+
 # -- estados de los botones ------------------------------------------------------
 
 
@@ -344,6 +384,14 @@ def test_botones_activo_borrado_por_fuera(ventana, rutas_tmp, datos_dir):
     ventana.refrescar()
     assert not ventana.findChild(QPushButton, "btnEditar").isEnabled()
     assert not ventana.findChild(QPushButton, "btnEliminar").isEnabled()
+
+
+def test_boton_importar_sin_perfiles_dir_indica_configurar(ventana):
+    ventana._rutas.perfiles_dir = None
+    ventana.refrescar()
+    btn = ventana.findChild(QPushButton, "btnImportar")
+    assert not btn.isEnabled()
+    assert btn.toolTip() == "Falta configurar el EQ"
 
 
 # -- importar ---------------------------------------------------------------------
@@ -414,6 +462,8 @@ def test_importar_con_aplicar_ahora(ventana, rutas_tmp, datos_dir, monkeypatch):
     ventana._importar_desde(str(datos_dir / "autoeq_valido.txt"))
 
     assert _contenido_config(rutas_tmp) == "Include: wzswitch\\autoeq_valido.txt\n"
+    # Aplicar tras importar también informa el éxito (sin salida conocida).
+    assert _linea_estado(ventana) == "Perfil «autoeq_valido» aplicado."
 
 
 def test_importar_preamp_aceptado(ventana, rutas_tmp, datos_dir, monkeypatch):
@@ -504,7 +554,9 @@ def test_dialogo_importar_propuesta_y_modelo(app_qt, rutas_tmp, datos_dir):
     d = dialogos.DialogoImportar(None, resultado.datos)
     try:
         assert d.windowTitle() == "Importar perfil"
-        assert d._campo_modelo.text() == ""
+        # El modelo se precarga con el nombre del archivo, editable y borrable.
+        assert d._campo_modelo.text() == "con_preamp_insuficiente"
+        assert not d._campo_modelo.isReadOnly()
         textos = [etiqueta.text() for etiqueta in d.findChildren(QLabel)]
         assert "con_preamp_insuficiente" in textos  # nombre del archivo original
         assert any("1 filtros válidos" in t for t in textos)
@@ -536,6 +588,8 @@ def test_dialogo_importar_mantener_volumen(app_qt, rutas_tmp, datos_dir):
             if r is not d._radio_recomendado
         )
         mantener.setChecked(True)
+        assert d._campo_modelo.text() == "autoeq_valido"  # precargado
+        d._campo_modelo.setText("")  # borrable
         d._aceptar()
         assert d.aplicar_preamp is False
         assert d.modelo is None  # campo vacío → None
@@ -559,6 +613,8 @@ def test_dialogo_importar_sin_propuesta(app_qt):
         assert d._radio_recomendado is None
         textos = [etiqueta.text() for etiqueta in d.findChildren(QLabel)]
         assert any("no necesita ajuste de volumen" in t for t in textos)
+        assert d._campo_modelo.text() == "plano_de_test"  # precargado
+        d._campo_modelo.setText("")  # borrable → vacío
         d._aceptar()
         assert d.aplicar_preamp is False
         assert d.modelo is None
@@ -581,6 +637,83 @@ def test_dialogo_importar_sin_propuesta(app_qt):
         d2.deleteLater()
 
 
+# -- diálogos de decisión reales (offscreen, con clic programado) ---------------------
+
+
+def test_dialogo_modificacion_externa_aceptar(app_qt):
+    resultado, cuadro, error = _ejecutar_con_clic(
+        dialogos.confirmar_modificacion_externa,
+        None,
+        "Otro programa modificó config.txt.",
+        boton="Guardar copia y continuar",
+    )
+    assert error is None
+    assert resultado is True
+    assert cuadro.windowTitle() == "Otro programa cambió config.txt"
+    assert cuadro.text() == "Otro programa modificó config.txt."
+    assert _textos_botones(cuadro) == ["Cancelar", "Guardar copia y continuar"]
+    assert cuadro.defaultButton().text() == "Guardar copia y continuar"
+
+
+def test_dialogo_modificacion_externa_cancelar(app_qt):
+    resultado, cuadro, error = _ejecutar_con_clic(
+        dialogos.confirmar_modificacion_externa,
+        None,
+        "Otro programa modificó config.txt.",
+        boton="Cancelar",
+    )
+    assert error is None
+    assert resultado is False
+    assert cuadro.defaultButton().text() == "Guardar copia y continuar"
+
+
+def test_dialogo_confirmar_eliminar_eliminar(app_qt):
+    resultado, cuadro, error = _ejecutar_con_clic(
+        dialogos.confirmar_eliminar, None, "autoeq_valido", boton="Eliminar"
+    )
+    assert error is None
+    assert resultado is True
+    assert cuadro.windowTitle() == "Eliminar perfil"
+    assert cuadro.text() == (
+        "¿Eliminar el perfil «autoeq_valido»? Dejará de estar en la lista. "
+        "Si lo estabas usando, se activa Plano. El archivo se guarda en la "
+        "papelera de WZ Switch."
+    )
+    assert _textos_botones(cuadro) == ["Cancelar", "Eliminar"]
+    # Cancelar es el botón por defecto para evitar borrar por accidente.
+    assert cuadro.defaultButton().text() == "Cancelar"
+
+
+def test_dialogo_confirmar_eliminar_cancelar(app_qt):
+    resultado, cuadro, error = _ejecutar_con_clic(
+        dialogos.confirmar_eliminar, None, "autoeq_valido", boton="Cancelar"
+    )
+    assert error is None
+    assert resultado is False
+    assert cuadro.defaultButton().text() == "Cancelar"
+
+
+def test_dialogo_preguntar_aplicar_ahora_aplicar(app_qt):
+    resultado, cuadro, error = _ejecutar_con_clic(
+        dialogos.preguntar_aplicar_ahora, None, "autoeq_valido", boton="Aplicar"
+    )
+    assert error is None
+    assert resultado is True
+    assert cuadro.windowTitle() == "Perfil importado"
+    assert cuadro.text() == "¿Aplicar «autoeq_valido» ahora?"
+    assert _textos_botones(cuadro) == ["Aplicar", "No ahora"]
+    assert cuadro.defaultButton().text() == "Aplicar"
+
+
+def test_dialogo_preguntar_aplicar_ahora_no_ahora(app_qt):
+    resultado, cuadro, error = _ejecutar_con_clic(
+        dialogos.preguntar_aplicar_ahora, None, "autoeq_valido", boton="No ahora"
+    )
+    assert error is None
+    assert resultado is False
+    assert cuadro.defaultButton().text() == "Aplicar"
+
+
 # -- editar -------------------------------------------------------------------------
 
 
@@ -596,7 +729,11 @@ def test_editar_abre_bloc_de_notas(ventana, rutas_tmp, datos_dir, monkeypatch):
     assert _QProcessFalso.llamadas == [
         (_notepad(), [str(Path(rutas_tmp.perfiles_dir) / archivo)])
     ]
-    assert _linea_estado(ventana) == "Perfil abierto en el editor."
+    assert (
+        _linea_estado(ventana)
+        == "Se abrió «autoeq_valido» en el Bloc de notas. "
+        "Guardá y APO lo aplica solo."
+    )
 
 
 def test_editar_fallback_startfile(ventana, rutas_tmp, datos_dir, monkeypatch):
@@ -611,7 +748,11 @@ def test_editar_fallback_startfile(ventana, rutas_tmp, datos_dir, monkeypatch):
     ventana._accion_editar(archivo)
 
     assert usados == [str(Path(rutas_tmp.perfiles_dir) / archivo)]
-    assert _linea_estado(ventana) == "Perfil abierto en el editor."
+    assert (
+        _linea_estado(ventana)
+        == "Se abrió «autoeq_valido» en el Bloc de notas. "
+        "Guardá y APO lo aplica solo."
+    )
 
 
 def test_editar_falla_ambos(ventana, rutas_tmp, datos_dir, monkeypatch):
@@ -743,12 +884,16 @@ def test_deshacer_desde_ui(ventana, rutas_tmp):
 
     ventana._accion_deshacer()
     assert _contenido_config(rutas_tmp) == CONFIG_JUEGO
+    # El respaldo restaurado apuntaba a Juego: se informa el perfil.
+    assert _linea_estado(ventana) == "Se restauró «Juego»"
     assert list(Path(rutas_tmp.usados_dir).glob("config_2*.txt"))  # movido a usados
     # Queda el respaldo 1, así que el botón sigue habilitado.
     assert ventana.findChild(QPushButton, "btnDeshacer").isEnabled()
 
     ventana._accion_deshacer()
     assert _contenido_config(rutas_tmp) == CONFIG_ORIGINAL
+    # Sin Include restaurable: perfil_activo queda None.
+    assert _linea_estado(ventana) == "Se restauró la configuración anterior."
     btn = ventana.findChild(QPushButton, "btnDeshacer")
     assert not btn.isEnabled()
     assert btn.toolTip() == "No hay nada para deshacer"
@@ -765,6 +910,13 @@ def test_aviso_externo_deshacer(ventana, rutas_tmp, monkeypatch):
     assert "config.txt" in llamadas[0]
     assert _contenido_config(rutas_tmp) == CONFIG_ORIGINAL
     assert _linea_estado(ventana) == "Se restauró la configuración anterior."
+
+
+def test_deshacer_sin_respaldos_muestra_mensaje_del_servicio(ventana_fresca):
+    # Sin respaldos el servicio devuelve `deshizo=False` con su propio mensaje;
+    # la UI lo muestra tal cual.
+    ventana_fresca._accion_deshacer()
+    assert _linea_estado(ventana_fresca) == "No hay cambios para deshacer."
 
 
 # -- arrastrar y soltar ---------------------------------------------------------------------
@@ -801,18 +953,33 @@ def test_drop_un_txt_importa(ventana, rutas_tmp, datos_dir, monkeypatch):
     assert len(ventana.findChildren(TarjetaPerfil)) == 7
 
 
-def test_drop_varios_o_cero_ignora(ventana, datos_dir, monkeypatch):
-    monkeypatch.setattr(Ventana, "_importar_desde", lambda self, ruta: None)
+def test_drop_varios_txt_importa_el_primero(ventana, rutas_tmp, datos_dir, monkeypatch):
+    _parchear_dialogo_importar(monkeypatch, resultado_exec=1)
+    _parchear_preguntar_aplicar(monkeypatch, resultado=False)
 
     evento = _EventoArrastre(
         _mime_con(datos_dir / "autoeq_valido.txt", datos_dir / "sin_preamp.txt")
     )
     ventana.dropEvent(evento)
-    assert evento.ignorada and not evento.aceptado
 
-    evento = _EventoArrastre(_mime_con())
+    assert evento.aceptado and not evento.ignorada
+    assert _DialogoImportarFalso.construcciones == 1  # un solo diálogo
+    assert Path(rutas_tmp.perfiles_dir, "autoeq_valido.txt").exists()
+    assert not Path(rutas_tmp.perfiles_dir, "sin_preamp.txt").exists()
+    assert len(ventana.findChildren(TarjetaPerfil)) == 7
+
+
+def test_drop_sin_txt_muestra_mensaje(ventana, monkeypatch):
+    monkeypatch.setattr(Ventana, "_importar_desde", lambda self, ruta: None)
+
+    evento = _EventoArrastre(_mime_con())  # sin URLs
     ventana.dropEvent(evento)
+
     assert evento.ignorada and not evento.aceptado
+    assert (
+        _linea_estado(ventana)
+        == "Soltá un archivo .txt de Equalizer APO o AutoEq"
+    )
 
 
 # -- menú contextual -------------------------------------------------------------------------

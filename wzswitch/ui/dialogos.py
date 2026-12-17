@@ -78,7 +78,8 @@ class DialogoImportar(QDialog):
         etiqueta_modelo = QLabel("¿Para qué audífonos es? (opcional)")
         etiqueta_modelo.setObjectName("etiquetaCampo")
         raiz.addWidget(etiqueta_modelo)
-        self._campo_modelo = QLineEdit("")
+        # Precargado con el nombre del archivo original (editable y borrable).
+        self._campo_modelo = QLineEdit(nombre)
         self._campo_modelo.setPlaceholderText("Ej.: Sennheiser HD 560S")
         raiz.addWidget(self._campo_modelo)
         raiz.addWidget(_etiqueta_ayuda("Se muestra en la tarjeta del perfil"))
@@ -187,11 +188,12 @@ def confirmar_modificacion_externa(parent, mensaje: str) -> bool:
     cuadro.setWindowTitle("Otro programa cambió config.txt")
     cuadro.setText(mensaje)
     cuadro.setStandardButtons(QMessageBox.NoButton)
-    cuadro.addButton("Cancelar", QMessageBox.RejectRole)
+    # No usar `cuadro.button(RejectRole)`: en PySide6 lanza TypeError
+    # (RejectRole es ButtonRole, no StandardButton); se guarda el botón.
+    boton_cancelar = cuadro.addButton("Cancelar", QMessageBox.RejectRole)
     boton_continuar = cuadro.addButton(
         "Guardar copia y continuar", QMessageBox.AcceptRole
     )
-    boton_cancelar = cuadro.button(QMessageBox.RejectRole)
     cuadro.setDefaultButton(boton_continuar)
     boton_continuar.clicked.connect(cuadro.accept)
     boton_cancelar.clicked.connect(cuadro.reject)
@@ -214,9 +216,10 @@ def confirmar_eliminar(parent, nombre: str) -> bool:
         "papelera de WZ Switch."
     )
     cuadro.setStandardButtons(QMessageBox.NoButton)
-    cuadro.addButton("Cancelar", QMessageBox.RejectRole)
+    # Igual que arriba: se guarda el botón devuelto por `addButton`, porque
+    # `cuadro.button(RejectRole)` lanza TypeError en PySide6.
+    boton_cancelar = cuadro.addButton("Cancelar", QMessageBox.RejectRole)
     boton_eliminar = cuadro.addButton("Eliminar", QMessageBox.AcceptRole)
-    boton_cancelar = cuadro.button(QMessageBox.RejectRole)
     cuadro.setDefaultButton(boton_cancelar)
     boton_eliminar.clicked.connect(cuadro.accept)
     boton_cancelar.clicked.connect(cuadro.reject)
