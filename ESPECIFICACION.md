@@ -2,6 +2,10 @@
 
 > Fuente de verdad del proyecto. Si un prompt de `PROMPTS\` contradice este archivo, gana este archivo.
 > Fecha: 16 dic 2026. Raíz del proyecto: `D:\WZ Audio Gral`.
+>
+> Nota (17 dic 2026): la sección 14 define **T9 (overlay manual de selección de
+> perfil)**, fase futura pedida por el usuario. No se implementa hasta después de
+> T8 y con pedido explícito; no cambia el alcance de T5–T8.
 
 ## 0. Resumen y decisiones cerradas
 
@@ -30,13 +34,15 @@ Decisiones cerradas:
 7. **Un solo lugar para perfiles:** `<config de APO>\wzswitch\*.txt`.
 8. **Respaldos y Deshacer** antes de cada cambio de `config.txt`; aviso si otro
    programa modificó `config.txt`.
-9. **Interfaz en español claro**, una sola ventana, tema oscuro, acento
-   rojo anaranjado, sin jerga de audio.
+9. **Interfaz en español claro**, una sola ventana principal, tema oscuro, acento
+   rojo anaranjado, sin jerga de audio. La única ventana adicional permitida es el
+   overlay opcional de T9 (sección 14), cuando el usuario lo activa.
 10. **Atajos globales:** `Ctrl+Alt+A` (activar/aplicar EQ), `Ctrl+Alt+B`
     (encender/apagar EQ para comparar), `Ctrl+Alt+N` (siguiente perfil).
 11. **Fuera de alcance v1:** Sonar, edición de curvas, audio 3D/espacial,
     micrófono, chat de voz, banda/icono de tarea, autoactualización, nube,
-    base de datos de modelos de audífonos, firma digital del .exe.
+    base de datos de modelos de audífonos, firma digital del .exe. El overlay
+    opcional de T9 (sección 14) no habilita bandeja ni auto-switch.
 
 ## 1. Stack y estructura
 
@@ -587,7 +593,9 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
   anaranjado `#ff5a36` (hover `#ff7048`), éxito `#49c46b`, aviso `#ffb020`,
   error `#ff5f5f`. Tipografía `Segoe UI`. Sin aspecto de programa "de
   ingeniero": tarjetas grandes, clic en toda la tarjeta, textos claros.
-- Una sola ventana; sin pestañas ni barra lateral (a diferencia de WZ Audio).
+- Una sola ventana principal; sin pestañas ni barra lateral (a diferencia de
+  WZ Audio). El overlay opcional de T9 (sección 14) es una ventana flotante
+  adicional, no una segunda ventana principal.
 - Instancia única: si ya hay una abierta, la segunda ejecución la trae al
   frente y se cierra (mutex/`QLocalServer`).
 - Al cerrar, los atajos globales se liberan. No hay bandeja del sistema.
@@ -761,3 +769,79 @@ disponibles, salida configurada y salidas activas detectadas.
 7. Si otro programa modifica `config.txt`, la app avisa antes de pisarlo.
 8. Los atajos globales funcionan con la ventana minimizada.
 9. `pytest` en verde.
+
+---
+
+## 14. T9 — Overlay manual para elegir perfil (fase futura, después de T8)
+
+> Pedido explícito del usuario (17 dic 2026). Es la única excepción a “una sola
+> ventana” (0.9 y 8.1). No se implementa hasta después de T8 y con pedido
+> explícito; no cambia el alcance de T5–T8. No habilita bandeja, animaciones ni
+> cambio automático de perfil. Solo WZ Audio Gral, APO-only.
+
+### 14.1 Objetivo y alcance
+
+- Ventana flotante opcional para ver y cambiar el perfil activo **manualmente**
+  mientras se usa el juego o el navegador, sin abrir la ventana principal.
+- Solo selección manual: no detecta la ventana/proceso en primer plano, no
+  cambia de perfil solo, no usa hooks/inyección ni segundo proceso, no incluye
+  Sonar.
+
+### 14.2 Activación y estado
+
+- En la ventana principal, check **“Mostrar overlay”** (desmarcado por defecto
+  en una instalación nueva). Al marcarlo aparece el overlay; al desmarcarlo se
+  oculta.
+- Persistir en `estado.json`:
+  - `overlay_visible` (bool);
+  - `overlay_x`, `overlay_y` (posición guardada, enteros en píxeles lógicos).
+- Al iniciar la app se restaura la visibilidad y la posición guardadas. El
+  overlay vive mientras la app está abierta; cerrar la app lo cierra. No hay
+  bandeja del sistema ni autoarranque.
+
+### 14.3 Apariencia e interacción
+
+- Ventana sin bordes (`FramelessWindowHint`), semitransparente
+  (`WA_TranslucentBackground`), always-on-top, sin entrada en la barra de
+  tareas (`Tool`), tema oscuro con acento `#ff5a36`, esquinas redondeadas y
+  texto legible. Opacidad de fondo approx. 85–90 % (puede ser fija en T9).
+- No debe robar el foco al juego/navegador al mostrarse ni al hacer clic:
+  usar `WS_EX_NOACTIVATE` / `WindowDoesNotAcceptFocus` (verificar que los
+  botones y el arrastre sigan respondiendo).
+- Iconos SVG propios empaquetados en `ui/iconos/` (juego, música, plano,
+  importado/perfil). Sin descargar assets ni depender de internet.
+- **Compacto:** píldora con ícono + nombre del perfil activo.
+- **Expandido:** al hacer clic se muestra la lista de perfiles con las mismas
+  categorías y orden que la ventana principal (incluidos e importados); el
+  activo queda resaltado. Un clic en un perfil lo aplica al instante.
+- La aplicación desde el overlay pasa **siempre** por `servicio.py`, con el
+  mismo flujo de respaldo, aviso de modificación externa y confirmación que la
+  ventana principal; la UI del overlay no escribe archivos, `config.txt` ni
+  registro directamente. Si el perfil cambia desde la ventana principal, el
+  overlay debe reflejar el nuevo estado (misma fuente de estado/actualización).
+- **Movible:** se arrastra con el mouse desde la píldora o el encabezado del
+  panel. Guardar la posición al soltar y restaurarla al reiniciar, ajustándola
+  al área visible del monitor actual (multi-monitor y DPI). Incluir una acción
+  “Restablecer posición” (menú contextual o botón chico).
+
+### 14.4 Compatibilidad y límites
+
+- Debe funcionar sobre ventanas normales y juegos en **pantalla completa sin
+  bordes** (borderless). En pantalla completa exclusiva Windows puede ocultar
+  el overlay o minimizar el juego; documentarlo en README/ayuda y no intentar
+  resolverlo con inyección/hooks.
+- Si el overlay no puede mostrarse por una limitación del entorno, no debe
+  romper la app ni impedir el cambio de perfil desde la ventana principal.
+
+### 14.5 Pruebas y aceptación
+
+- Unitarias/UI offscreen con rutas, datos y `servicio` simulados: persistencia
+  de visibilidad y posición, ajuste de posición a pantalla, listado de
+  perfiles con categorías/orden, aplicación vía servicio y manejo de
+  confirmación de modificación externa. Nada de registro/audio real.
+- Prueba manual: en Warzone borderless o en el navegador, marcar “Mostrar
+  overlay”, moverlo, cambiar el perfil desde el overlay y verificar que
+  `config.txt` cambió por el flujo normal; desmarcar el check lo oculta;
+  reiniciar la app y verificar que recuerda visibilidad y posición.
+- `pytest` en verde. T9 queda fuera de la aceptación v1 (13); se prueba aparte
+  cuando se implemente.
