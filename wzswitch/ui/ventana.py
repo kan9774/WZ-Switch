@@ -6,18 +6,21 @@ acciones (deshabilitadas hasta el Paso 3) y línea de estado. Toda la lectura
 y escritura pasa por la fachada `wzswitch.servicio`.
 """
 
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer, Qt
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -28,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import servicio
+from . import dialogos
 from .asistente import AsistenteConfiguracion
 from .widgets import PastillaEstado, SwitchEQ, TarjetaPerfil
 
@@ -44,6 +48,7 @@ class Ventana(QMainWindow):
         self._demo = demo
         self._gestor_atajos = gestor_atajos
         self._tarjetas = {}
+        self._origenes = {}
         self._nombres_salidas = {}
         self._ultimo_estado = {}
         self._falta_config = False
@@ -57,6 +62,7 @@ class Ventana(QMainWindow):
         self.setWindowTitle("WZ Switch")
         self.setMinimumSize(900, 640)
         self.resize(900, 640)
+        self.setAcceptDrops(True)
 
         self._construir_ui()
         self._conectar_atajos()
@@ -218,30 +224,227 @@ class Ventana(QMainWindow):
         self._btn_editar.setObjectName("btnEditar")
         self._btn_eliminar.setObjectName("btnEliminar")
         self._btn_deshacer.setObjectName("btnDeshacer")
+        self._btn_importar.clicked.connect(lambda _=False: self._accion_importar())
+        self._btn_editar.clicked.connect(lambda _=False: self._accion_editar())
+        self._btn_eliminar.clicked.connect(lambda _=False: self._accion_eliminar())
+        self._btn_deshacer.clicked.connect(lambda _=False: self._accion_deshacer())
         for boton in (self._btn_importar, self._btn_editar, self._btn_eliminar, self._btn_deshacer):
-            boton.setEnabled(False)
-            boton.setToolTip("Se habilita en el Paso 3")
+            boton.setEnabled(False)  # el estado real lo fija refrescar()
             layout.addWidget(boton)
         layout.addStretch(1)
         return layout
 
-    # -- acciones del Paso 3 (preparadas; el Paso 3 las conecta y habilita) --------
+    # -- acciones del Paso 3 ---------------------------------------------------------
 
     def _accion_importar(self):
-        """Importar un perfil AutoEq/APO (Paso 3)."""
+        """Importar un perfil AutoEq/APO desde un archivo `.txt`."""
+        if self._operando:
+            return
+        perfiles_dir = self._rutas.perfiles_dir
+        inicial = str(Path(perfiles_dir)) if perfiles_dir else ""
+        ruta, _filtro = QFileDialog.getOpenFileName(
+            self,
+            "Importar perfil",
+            inicial,
+            "Perfiles de EQ (*.txt);;Todos los archivos (*)",
+        )
+        if ruta:
+            self._importar_desde(ruta)
 
-    def _accion_editar(self):
-        """Editar el perfil seleccionado/activo (Paso 3)."""
+    def _importar_desde(self, ruta):
+        """Previsualiza e importa un perfil desde `ruta` (Paso 3)."""
+        if self._operando:
+            return
+        resultado = servicio.previsualizar_importacion(self._rutas, ruta)
+        if not resultado.ok:
+            dialogos.mostrar_error_importacion(self, resultado.mensaje)
+            return
+        dialogo = dialogos.DialogoImportar(self, resultado.datos or {})
+        if not dialogo.exec():
+            return
+        modo = "aceptar" if dialogo.aplicar_preamp else "mantener"
+        self._operando = True
+        self._establecer_tarjetas_habilitadas(False)
+        try:
+            importado = servicio.importar_perfil(
+                self._rutas, ruta, modelo=dialogo.modelo, preamp=modo
+            )
+            if importado.codigo == "requiere_confirmacion":
+                # Defensivo: sin `aplicar` no debería darse; se conserva el aviso.
+                if not dialogos.confirmar_modificacion_externa(
+                    self, importado.mensaje
+                ):
+                    return
+                importado = servicio.importar_perfil(
+                    self._rutas, ruta, modelo=dialogo.modelo, preamp=modo, forzar=True
+                )
+            if importado.ok:
+                self.refrescar()
+                archivo = (importado.datos or {}).get("archivo") or Path(ruta).name
+                nombre = self._nombre_perfil(archivo)
+                self.mostrar_estado(f"Perfil «{nombre}» importado.", "ok")
+                if dialogos.preguntar_aplicar_ahora(self, nombre):
+                    # «¿Aplicar ahora?» (PROMPTS 03 §3.2 paso 5): pasa por el
+                    # flujo común, que avisa si config.txt cambió por fuera.
+                    self._aplicar_con_confirmacion(archivo)
+            else:
+                self.refrescar()
+                dialogos.mostrar_error_importacion(
+                    self, importado.mensaje or "No se pudo importar el perfil."
+                )
+        finally:
+            self._operando = False
+            self._establecer_tarjetas_habilitadas(True)
 
-    def _accion_eliminar(self):
-        """Eliminar el perfil seleccionado/activo (Paso 3)."""
+    def _accion_editar(self, archivo=None):
+        """Abre el perfil `archivo` (o el activo) en el editor externo."""
+        if self._operando:
+            return
+        destino = archivo or self._perfil_activo()
+        ruta = self._ruta_perfil(destino) if destino else None
+        if ruta is None or not ruta.exists():
+            self.mostrar_estado("No se encontró el archivo del perfil.", "error")
+            return
+        self._abrir_editor(str(ruta))
+
+    def _abrir_editor(self, ruta):
+        """Abre `ruta` con el bloc de notas; si falla, con el archivo predeterminado."""
+        notepad = os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"), "notepad.exe"
+        )
+        lanzado = False
+        if os.path.exists(notepad):
+            lanzado = QProcess.startDetached(notepad, [ruta])
+        if not lanzado:
+            try:
+                os.startfile(ruta)  # solo Windows
+                lanzado = True
+            except (OSError, AttributeError):
+                lanzado = False
+        if lanzado:
+            self.mostrar_estado("Perfil abierto en el editor.", "ok")
+        else:
+            self.mostrar_estado("No se pudo abrir el editor.", "error")
+
+    def _accion_eliminar(self, archivo=None):
+        """Elimina el perfil importado `archivo` (o el activo)."""
+        if self._operando:
+            return
+        destino = archivo or self._perfil_activo()
+        if not destino:
+            return
+        if not self._es_importado(destino):
+            self.mostrar_estado("Los perfiles incluidos no se eliminan.", "info")
+            return
+        nombre = self._nombre_perfil(destino)
+        if not dialogos.confirmar_eliminar(self, nombre):
+            return
+        estaba_activo = self._perfil_activo() == destino
+        self._operando = True
+        self._establecer_tarjetas_habilitadas(False)
+        try:
+            resultado = servicio.eliminar_perfil(self._rutas, destino)
+            if resultado.codigo == "requiere_confirmacion":
+                if not dialogos.confirmar_modificacion_externa(
+                    self, resultado.mensaje
+                ):
+                    self.refrescar()
+                    return
+                resultado = servicio.eliminar_perfil(self._rutas, destino, forzar=True)
+            if resultado.ok:
+                self.refrescar()
+                if estaba_activo:
+                    self.mostrar_estado(
+                        f"Perfil «{nombre}» eliminado. Se activó Plano.", "ok"
+                    )
+                else:
+                    self.mostrar_estado(f"Perfil «{nombre}» eliminado.", "ok")
+            else:
+                self.refrescar()
+                self.mostrar_estado(
+                    resultado.mensaje or "No se pudo eliminar el perfil.", "error"
+                )
+        finally:
+            self._operando = False
+            self._establecer_tarjetas_habilitadas(True)
 
     def _accion_deshacer(self):
-        """Restaurar el `config.txt` anterior (Paso 3)."""
+        """Restaura el `config.txt` anterior."""
+        if self._operando:
+            return
+        self._operando = True
+        self._establecer_tarjetas_habilitadas(False)
+        try:
+            resultado = servicio.deshacer(self._rutas)
+            if resultado.codigo == "requiere_confirmacion":
+                if not dialogos.confirmar_modificacion_externa(
+                    self, resultado.mensaje
+                ):
+                    self.refrescar()
+                    return
+                resultado = servicio.deshacer(self._rutas, forzar=True)
+            if resultado.ok:
+                self.refrescar()
+                self.mostrar_estado("Se restauró la configuración anterior.", "ok")
+            else:
+                self.refrescar()
+                self.mostrar_estado(
+                    resultado.mensaje or "No se pudo deshacer.", "error"
+                )
+        finally:
+            self._operando = False
+            self._establecer_tarjetas_habilitadas(True)
+
+    # -- helpers de acciones ----------------------------------------------------------
+
+    def _perfil_activo(self):
+        return (self._ultimo_estado or {}).get("perfil_activo")
+
+    def _ruta_perfil(self, archivo):
+        base = self._rutas.perfiles_dir
+        return Path(base) / archivo if base else None
+
+    def _es_importado(self, archivo) -> bool:
+        return self._origenes.get(archivo) == "importado"
 
     def _actualizar_habilitacion_acciones(self):
-        """Paso 3: habilita Editar/Eliminar según el perfil seleccionado
-        (Eliminar solo para importados) y Deshacer si hay respaldos."""
+        """Habilita Importar/Editar/Eliminar/Deshacer según el estado actual."""
+        activo = self._perfil_activo()
+        try:
+            hay_respaldos = servicio.contar_respaldos(self._rutas) > 0
+        except Exception:
+            hay_respaldos = False
+
+        self._btn_importar.setEnabled(bool(self._rutas.perfiles_dir))
+        self._btn_importar.setToolTip(
+            "Importar un perfil de AutoEq o Equalizer APO (.txt)"
+        )
+
+        ruta_activo = self._ruta_perfil(activo) if activo else None
+        editable = ruta_activo is not None and ruta_activo.exists()
+        self._btn_editar.setEnabled(editable)
+        self._btn_editar.setToolTip(
+            f"Editar «{self._nombre_perfil(activo)}» en el bloc de notas"
+            if editable
+            else "Elegí un perfil para editarlo"
+        )
+
+        eliminable = editable and self._es_importado(activo)
+        self._btn_eliminar.setEnabled(eliminable)
+        if not activo:
+            razon_eliminar = "Elegí un perfil para eliminarlo"
+        elif not self._es_importado(activo):
+            razon_eliminar = "Los perfiles incluidos no se eliminan"
+        else:
+            razon_eliminar = f"Eliminar «{self._nombre_perfil(activo)}»"
+        self._btn_eliminar.setToolTip(razon_eliminar)
+
+        self._btn_deshacer.setEnabled(hay_respaldos)
+        self._btn_deshacer.setToolTip(
+            "Volver al config.txt anterior"
+            if hay_respaldos
+            else "No hay nada para deshacer"
+        )
 
     # -- refresco ------------------------------------------------------------------
 
@@ -273,6 +476,7 @@ class Ventana(QMainWindow):
         self._actualizar_combo_salidas(estado, salidas)
         self._actualizar_estado_salida(info_apo, salidas)
         self._actualizar_tarjetas(perfiles, estado)
+        self._actualizar_habilitacion_acciones()
 
         self._switch.blockSignals(True)
         self._switch.setChecked(bool(estado.get("eq_encendido")))
@@ -381,9 +585,11 @@ class Ventana(QMainWindow):
             tarjeta.setParent(None)
             tarjeta.deleteLater()
         self._tarjetas = {}
+        self._origenes = {}
         activo = estado.get("perfil_activo")
         for indice, perfil in enumerate(perfiles):
             archivo = perfil.get("archivo", "")
+            self._origenes[archivo] = perfil.get("origen")
             tarjeta = TarjetaPerfil(
                 archivo,
                 perfil.get("nombre") or Path(archivo).stem,
@@ -391,6 +597,7 @@ class Ventana(QMainWindow):
                 perfil.get("descripcion") or "",
             )
             tarjeta.clicked.connect(self._al_clic_tarjeta)
+            tarjeta.menu_contextual.connect(self._al_menu_contextual)
             tarjeta.set_activa(archivo == activo)
             self._tarjetas[archivo] = tarjeta
             self._grilla.addWidget(tarjeta, indice // 3, indice % 3)
@@ -460,26 +667,13 @@ class Ventana(QMainWindow):
         self._operando = True
         self._establecer_tarjetas_habilitadas(False)
         try:
-            resultado = servicio.aplicar_perfil(self._rutas, archivo)
-            if resultado.codigo == "requiere_confirmacion":
-                if self._confirmar_reemplazo(resultado):
-                    resultado = servicio.aplicar_perfil(self._rutas, archivo, forzar=True)
-                else:
-                    self.refrescar()
-                    return
-            if resultado.ok:
-                self.refrescar()
-                nombre = self._nombre_perfil(archivo)
-                salida = self._nombre_salida_actual()
-                if salida:
-                    self.mostrar_estado(f"Perfil «{nombre}» aplicado · Salida: {salida}", "ok")
-                else:
-                    self.mostrar_estado(f"Perfil «{nombre}» aplicado.", "ok")
+            nombre = self._nombre_perfil(archivo)
+            salida = self._nombre_salida_actual()
+            if salida:
+                mensaje_ok = f"Perfil «{nombre}» aplicado · Salida: {salida}"
             else:
-                self.refrescar()
-                self.mostrar_estado(
-                    resultado.mensaje or "No se pudo aplicar el perfil.", "error"
-                )
+                mensaje_ok = f"Perfil «{nombre}» aplicado."
+            self._aplicar_con_confirmacion(archivo, mensaje_ok)
         finally:
             self._operando = False
             self._establecer_tarjetas_habilitadas(True)
@@ -488,18 +682,69 @@ class Ventana(QMainWindow):
         for tarjeta in self._tarjetas.values():
             tarjeta.setEnabled(habilitadas)
 
-    def _confirmar_reemplazo(self, resultado) -> bool:
-        """Diálogo de modificación externa de `config.txt` (ESPECIFICACION 10)."""
-        cuadro = QMessageBox(self)
-        cuadro.setIcon(QMessageBox.Warning)
-        cuadro.setWindowTitle("Otro programa cambió config.txt")
-        cuadro.setText(resultado.mensaje)
-        cuadro.setStandardButtons(QMessageBox.NoButton)
-        boton_continuar = cuadro.addButton("Guardar copia y continuar", QMessageBox.AcceptRole)
-        cuadro.addButton("Cancelar", QMessageBox.RejectRole)
-        cuadro.setDefaultButton(cuadro.button(QMessageBox.RejectRole))
-        cuadro.exec()
-        return cuadro.clickedButton() == boton_continuar
+    def _aplicar_con_confirmacion(self, archivo, mensaje_ok=None) -> bool:
+        """Aplica `archivo`; ante `config.txt` modificado avisa y reintenta.
+
+        Devuelve True si el perfil quedó aplicado. Todas las acciones que
+        escriben `config.txt` pasan por este helper (ESPECIFICACION 10).
+        """
+        resultado = servicio.aplicar_perfil(self._rutas, archivo)
+        if resultado.codigo == "requiere_confirmacion":
+            if not dialogos.confirmar_modificacion_externa(self, resultado.mensaje):
+                self.refrescar()
+                return False
+            resultado = servicio.aplicar_perfil(self._rutas, archivo, forzar=True)
+        if resultado.ok:
+            self.refrescar()
+            if mensaje_ok:
+                self.mostrar_estado(mensaje_ok, "ok")
+            return True
+        self.refrescar()
+        self.mostrar_estado(
+            resultado.mensaje or "No se pudo aplicar el perfil.", "error"
+        )
+        return False
+
+    def _al_menu_contextual(self, archivo, punto):
+        """Menú de una tarjeta: «Editar» y, si es importado, «Eliminar»."""
+        if self._operando or not archivo:
+            return
+        menu = QMenu(self)
+        accion_editar = menu.addAction("Editar")
+        accion_editar.triggered.connect(lambda _=False: self._accion_editar(archivo))
+        if self._es_importado(archivo):
+            menu.addSeparator()
+            accion_eliminar = menu.addAction("Eliminar")
+            accion_eliminar.triggered.connect(
+                lambda _=False: self._accion_eliminar(archivo)
+            )
+        menu.exec(punto)
+
+    # -- arrastrar y soltar -----------------------------------------------------------
+
+    def _archivos_txt_de_mime(self, mime) -> list:
+        rutas = []
+        if mime is not None and mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    ruta = url.toLocalFile()
+                    if ruta.lower().endswith(".txt"):
+                        rutas.append(ruta)
+        return rutas
+
+    def dragEnterEvent(self, evento):
+        if self._archivos_txt_de_mime(evento.mimeData()):
+            evento.acceptProposedAction()
+        else:
+            evento.ignore()
+
+    def dropEvent(self, evento):
+        rutas = self._archivos_txt_de_mime(evento.mimeData())
+        if len(rutas) == 1:
+            self._importar_desde(rutas[0])
+            evento.acceptProposedAction()
+        else:
+            evento.ignore()
 
     def _al_cambiar_eq(self, encendido: bool):
         if self._operando:
@@ -513,7 +758,7 @@ class Ventana(QMainWindow):
                 else servicio.apagar_eq(self._rutas)
             )
             if resultado.codigo == "requiere_confirmacion":
-                if self._confirmar_reemplazo(resultado):
+                if dialogos.confirmar_modificacion_externa(self, resultado.mensaje):
                     resultado = (
                         servicio.encender_eq(self._rutas, forzar=True)
                         if encendido
@@ -683,7 +928,7 @@ class Ventana(QMainWindow):
             return
         resultado = servicio.siguiente_perfil(self._rutas)
         if resultado.codigo == "requiere_confirmacion":
-            if self._confirmar_reemplazo(resultado):
+            if dialogos.confirmar_modificacion_externa(self, resultado.mensaje):
                 resultado = servicio.siguiente_perfil(self._rutas, forzar=True)
             else:
                 return

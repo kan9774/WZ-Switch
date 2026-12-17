@@ -114,9 +114,16 @@ def test_refrescar_no_rompe(ventana):
     assert len(ventana.findChildren(TarjetaPerfil)) == 6
 
 
-def test_botones_paso3_deshabilitados(ventana):
-    for nombre in ("btnImportar", "btnEditar", "btnEliminar", "btnDeshacer"):
-        boton = ventana.findChild(QPushButton, nombre)
-        assert boton is not None
-        assert not boton.isEnabled()
-        assert boton.toolTip() == "Se habilita en el Paso 3"
+def test_estados_botones_paso3(ventana):
+    # En el fixture Juego está activo (es incluido, así que no se puede
+    # eliminar) y al aplicar se creó un respaldo, así que Deshacer sí puede usarse.
+    estados = {
+        nombre: ventana.findChild(QPushButton, nombre).isEnabled()
+        for nombre in ("btnImportar", "btnEditar", "btnEliminar", "btnDeshacer")
+    }
+    assert estados == {
+        "btnImportar": True,
+        "btnEditar": True,
+        "btnEliminar": False,
+        "btnDeshacer": True,
+    }

@@ -9,6 +9,7 @@ dibujada a mano, accesible con teclado.
 from PySide6.QtCore import (
     QEasingCurve,
     Property,
+    QPoint,
     QPropertyAnimation,
     QRectF,
     Qt,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QSizePolicy,
     QVBoxLayout,
 )
@@ -34,11 +36,14 @@ _BLANCO = QColor("#f2f2f4")
 class TarjetaPerfil(QFrame):
     """Tarjeta clicable de un perfil de EQ.
 
-    Señal `clicked(str)` con el nombre de archivo del perfil. Propiedad
-    dinámica `activa` para el estilo `[activa="true"]` del QSS.
+    Señal `clicked(str)` con el nombre de archivo del perfil. Señal
+    `menu_contextual(str, QPoint)` con el archivo y el punto global del clic
+    derecho; la ventana decide qué menú mostrar. Propiedad dinámica `activa`
+    para el estilo `[activa="true"]` del QSS.
     """
 
     clicked = Signal(str)
+    menu_contextual = Signal(str, QPoint)
 
     def __init__(self, archivo: str, nombre: str, categoria: str, descripcion: str, parent=None):
         super().__init__(parent)
@@ -108,6 +113,11 @@ class TarjetaPerfil(QFrame):
         if evento.button() == Qt.LeftButton and self.rect().contains(evento.position().toPoint()):
             self.clicked.emit(self._archivo)
         super().mouseReleaseEvent(evento)
+
+    def contextMenuEvent(self, evento):
+        """Clic derecho: avisa a la ventana con el punto global del cursor."""
+        evento.accept()
+        self.menu_contextual.emit(self._archivo, evento.globalPos())
 
     def keyPressEvent(self, evento):
         if evento.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
