@@ -98,6 +98,30 @@ def test_importar_directiva_desconocida_rechaza(rutas_tmp, datos_dir):
     assert "línea" in resultado.mensaje
 
 
+def test_importar_preamp_con_coma_rechaza_con_mensaje_claro(rutas_tmp, tmp_path):
+    origen = tmp_path / "coma.txt"
+    origen.write_text(
+        "Preamp: -6,2 dB\nFilter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41\n",
+        encoding="utf-8",
+    )
+    resultado = importar_mod.importar_perfil(rutas_tmp, origen, preamp="mantener")
+    assert not resultado.ok
+    assert "coma" in resultado.mensaje.lower()
+    assert "punto" in resultado.mensaje.lower()
+    # no se escribió ningún perfil
+    assert not (Path(rutas_tmp.perfiles_dir) / "coma.txt").exists()
+
+
+def test_importar_lsc_hsc(rutas_tmp, datos_dir):
+    resultado = importar_mod.importar_perfil(
+        rutas_tmp, datos_dir / "lsc_hsc.txt", preamp="mantener"
+    )
+    assert resultado.ok
+    contenido = _perfil(rutas_tmp, "lsc_hsc.txt")
+    assert "LSC" in contenido
+    assert "HSC" in contenido
+
+
 def test_importar_sin_filtros_validos_rechaza(rutas_tmp, datos_dir):
     resultado = importar_mod.importar_perfil(
         rutas_tmp, datos_dir / "invalido_sin_filtros.txt", preamp="mantener"

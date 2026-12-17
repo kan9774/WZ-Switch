@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .estado import guardar_estado
 from .modelos import resultado_confirmacion, resultado_error, resultado_ok
-from .perfiles import es_incluido_conocido, parsear_archivo
+from .perfiles import es_incluido_conocido, mensaje_preamp_con_coma, parsear_archivo
 from .util import sha256_bytes, sello_tiempo, validar_nombre_perfil
 
 MAX_RESPALDOS = 50
@@ -93,15 +93,22 @@ def _asegurar_original(rutas) -> None:
         pass  # no es crítico: si falla, seguimos con el respaldo fechado.
 
 
-def _perfil_valido(ruta, archivo: str) -> bool:
-    """True si `archivo` es un perfil de APO usable (incluido conocido o filtros)."""
+def _perfil_valido(ruta, archivo: str) -> tuple[bool, str | None]:
+    """`(True, None)` si `archivo` es un perfil de APO usable; `(False, motivo)` si no."""
     if es_incluido_conocido(archivo):
-        return True
+        return True, None
     try:
         perfil = parsear_archivo(ruta)
     except (OSError, ValueError):
-        return False
-    return len(perfil.filtros) >= 1 and not perfil.directivas_desconocidas
+        return False, f"El perfil {archivo} no se pudo leer como texto de APO."
+    mensaje_coma = mensaje_preamp_con_coma(perfil.directivas_desconocidas)
+    if mensaje_coma:
+        return False, mensaje_coma
+    if len(perfil.filtros) < 1:
+        return False, f"El perfil {archivo} no tiene ningún filtro válido."
+    if perfil.directivas_desconocidas:
+        return False, f"El perfil {archivo} tiene líneas que no son de Equalizer APO."
+    return True, None
 
 
 def _archivo_desde_include(texto: str) -> str | None:
@@ -159,15 +166,37 @@ def aplicar_perfil_a_config(rutas, estado: dict, archivo: str, forzar: bool = Fa
         )
     if perfil_ruta.suffix.lower() != ".txt":
         return resultado_error(f"El perfil {archivo} debe ser un archivo .txt.", "validacion")
-    if not _perfil_valido(perfil_ruta, archivo):
+    valido, motivo = _perfil_valido(perfil_ruta, archivo)
+    if not valido:
         return resultado_error(
-            f"El perfil {archivo} no es un perfil de Equalizer APO válido.", "validacion"
+            motivo or f"El perfil {archivo} no es un perfil de Equalizer APO válido.",
+            "validacion",
         )
 
     config = Path(rutas.config_txt)
     if not config.exists():
         return resultado_error(
             f"No se encontró config.txt de Equalizer APO en {config}."
+        )
+
+    contenido = f"Include: wzswitch\\{archivo}\n"
+    try:
+        contenido_actual = config.read_bytes()
+    except OSError as exc:
+        return resultado_error(f"No se pudo leer config.txt: {exc}")
+
+    # Sin cambio (no-op): el perfil ya está aplicado. No se reescribe ni se crea
+    # respaldo (ESPECIFICACION 5.1); solo se sincroniza el estado.
+    if contenido_actual == contenido.encode("utf-8"):
+        estado["hash_config"] = sha256_bytes(contenido_actual)
+        estado["perfil_activo"] = archivo
+        estado["eq_encendido"] = archivo != _PLANO
+        if archivo != _PLANO:
+            estado["ultimo_perfil"] = archivo
+        guardar_estado(rutas, estado)
+        return resultado_ok(
+            f"El perfil {archivo} ya está aplicado.",
+            {"perfil": archivo, "cambio": False},
         )
 
     aviso = _aviso_externo(rutas, estado, forzar)
@@ -182,7 +211,6 @@ def aplicar_perfil_a_config(rutas, estado: dict, archivo: str, forzar: bool = Fa
         respaldo.write_bytes(config.read_bytes())
         _podar_respaldos(rutas)
 
-        contenido = f"Include: wzswitch\\{archivo}\n"
         _escribir_atomico(config, contenido)
     except PermissionError:
         return resultado_error(
@@ -200,7 +228,7 @@ def aplicar_perfil_a_config(rutas, estado: dict, archivo: str, forzar: bool = Fa
         estado["ultimo_perfil"] = archivo
     guardar_estado(rutas, estado)
 
-    return resultado_ok(f"Perfil {archivo} aplicado.", {"perfil": archivo})
+    return resultado_ok(f"Perfil {archivo} aplicado.", {"perfil": archivo, "cambio": True})
 
 
 # ---------------------------------------------------------------------------
@@ -224,15 +252,44 @@ def deshacer(rutas, estado: dict, forzar: bool = False):
     if aviso is not None:
         return aviso
 
-    respaldos = _respaldos_fechados(rutas)
+    respaldos = _respaldos_fechados(rutas)  # cronológico: el más viejo primero
     if not respaldos:
         return resultado_ok("No hay cambios para deshacer.", {"deshizo": False})
 
-    mas_reciente = respaldos[-1]
+    # Elegir el respaldo más reciente restaurable: saltear (moviéndolos a
+    # `usados`) los que incluyan un perfil que ya no existe (ESPECIFICACION 5.3).
+    perfiles_dir = Path(rutas.perfiles_dir) if rutas.perfiles_dir is not None else None
+    elegido = None
+    omitidos = 0
+    for respaldo in reversed(respaldos):
+        try:
+            texto_resp = respaldo.read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            texto_resp = ""
+        archivo_inc = _archivo_desde_include(texto_resp)
+        huerfano = (
+            archivo_inc is not None
+            and perfiles_dir is not None
+            and not (perfiles_dir / archivo_inc).exists()
+        )
+        if huerfano:
+            try:
+                Path(rutas.usados_dir).mkdir(parents=True, exist_ok=True)
+                os.replace(respaldo, Path(rutas.usados_dir) / respaldo.name)
+                omitidos += 1
+            except OSError:
+                pass  # si no se pudo mover, seguimos con el siguiente
+            continue
+        elegido = respaldo
+        break
+
+    if elegido is None:
+        return resultado_ok("No hay cambios para deshacer.", {"deshizo": False})
+
     try:
         Path(rutas.usados_dir).mkdir(parents=True, exist_ok=True)
-        destino_usado = Path(rutas.usados_dir) / mas_reciente.name
-        os.replace(mas_reciente, destino_usado)
+        destino_usado = Path(rutas.usados_dir) / elegido.name
+        os.replace(elegido, destino_usado)
         datos = destino_usado.read_bytes()
         _escribir_bytes_atomico(Path(rutas.config_txt), datos)
     except PermissionError:
@@ -256,6 +313,12 @@ def deshacer(rutas, estado: dict, forzar: bool = False):
         estado["eq_encendido"] = False
     guardar_estado(rutas, estado)
 
+    mensaje = "Cambio deshecho."
+    if omitidos:
+        mensaje += (
+            f" Se omitieron {omitidos} respaldo(s) que apuntaban a perfiles "
+            "inexistentes."
+        )
     return resultado_ok(
-        "Cambio deshecho.", {"deshizo": True, "perfil": archivo}
+        mensaje, {"deshizo": True, "perfil": archivo, "omitidos": omitidos}
     )

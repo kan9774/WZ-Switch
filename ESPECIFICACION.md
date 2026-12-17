@@ -162,11 +162,18 @@ D:\WZ Audio Gral\
 - Texto UTF-8 (aceptar BOM `utf-8-sig`). Al leer, si falla UTF-8 usar
   `cp1252`. Comentarios: líneas que empiezan con `#` (ignorar).
 - `Preamp:` → `^\s*Preamp\s*:\s*([+-]?\d+(?:\.\d+)?)\s*dB\s*$` (sin distinguir
-  mayúsculas). Ej.: `Preamp: -6.2 dB`.
+  mayúsculas). Ej.: `Preamp: -6.2 dB`. El separador decimal es **punto**: una
+  línea `Preamp:` con coma decimal (p. ej. `Preamp: -6,2 dB`) se rechaza con un
+  mensaje claro que pide usar punto; no se acepta ni se normaliza en silencio.
 - `Filter:` → `^\s*Filter\s*(\d+)?\s*:\s*(.*)$` (sin distinguir mayúsculas).
   El cuerpo es: `[ON|OFF] <TIPO> <parámetros>`. Si no dice ON/OFF, es ON.
   - `PK`: requiere `Fc <n> Hz`, `Gain <n> dB`, `Q <n>`.
   - `LS` / `HS`: requieren `Fc`, `Gain`; `Q` opcional (por defecto `0.707`).
+  - `LSC` / `HSC`: low/high-shelf con la misma forma que `LS`/`HS` (`Fc`,
+    `Gain`, `Q` opcional por defecto `0.707`); entran al cálculo del preamp con
+    las mismas fórmulas RBJ de `LS`/`HS`. La variante de APO con pendiente en
+    dB/octava (`LSC 10.8 dB Fc 300 Hz Gain 5 dB`) **no** se soporta para el
+    cálculo del preamp: esa línea se marca inválida con un motivo claro.
   - Otros tipos reconocidos de APO (`LP`, `LPQ`, `HP`, `HPQ`, `BP`, `NO`):
     cuentan como línea de filtro válida si tienen `Fc` numérico, pero **no**
     entran en el cálculo del preamp y generan una advertencia.
@@ -182,7 +189,8 @@ D:\WZ Audio Gral\
 
 - Frecuencia de muestreo de cálculo: **48000 Hz**.
 - Implementar la magnitud de biquads RBJ (las mismas fórmulas que usa
-  Equalizer APO) para `PK`, `LS`, `HS`:
+  Equalizer APO) para `PK`, `LS`, `HS`, `LSC`, `HSC` (`LSC`/`HSC` usan las
+  mismas fórmulas que `LS`/`HS`):
   - `A = 10^(gain/40)`, `w0 = 2*pi*fc/fs`, `alpha = sin(w0)/(2*Q)`,
     `beta = 2*sqrt(A)*alpha`, `cs = cos(w0)`.
   - `PK`: `b0=1+alpha*A, b1=-2*cs, b2=1-alpha*A, a0=1+alpha/A, a1=-2*cs, a2=1-alpha/A`.
@@ -195,7 +203,7 @@ D:\WZ Audio Gral\
   - Magnitud en dB a una frecuencia `f`:
     `mag_db = 20*log10(| (b0 + b1*z^-1 + b2*z^-2) / (a0 + a1*z^-1 + a2*z^-2) |)`
     con `z^-1 = e^(-j*2*pi*f/fs)` (evaluar con `complex`).
-  - Solo filtros **activos** (`ON`) de tipo `PK`, `LS`, `HS`.
+  - Solo filtros **activos** (`ON`) de tipo `PK`, `LS`, `HS`, `LSC`, `HSC`.
 - Respuesta combinada = **suma de los dB** de cada filtro en cada frecuencia
   (equivale a multiplicar magnitudes; NO se suman ganancias).
 - Grilla: 4096 puntos logarítmicos entre 20 Hz y 20000 Hz.
@@ -350,6 +358,12 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
      bytes actuales de `config.txt`. Si ya hay 50 respaldos con fecha, borrar
      el más viejo. No tocar `config_original.txt` ni `backups\usados\`.
   5. Escribir `config.txt` (temporal en la misma carpeta + `os.replace`).
+- **Sin cambio (no-op)**: si la línea a escribir (`Include: wzswitch\X.txt`) ya
+  es exactamente el contenido actual de `config.txt` (el perfil ya está
+  aplicado), **no se reescribe, no se crea respaldo con fecha ni aviso de
+  modificación externa**: se actualiza `estado.json` igual y se devuelve `ok`
+  con mensaje «El perfil «X» ya está aplicado». Esta comprobación va antes que
+  el aviso externo y que los respaldos.
 - Actualizar `estado.json`: `hash_config` = SHA-256 de los bytes escritos,
   `perfil_activo`, `ultimo_perfil` (si el perfil no es Plano),
   `eq_encendido` (`False` si es Plano), fecha/hora.
@@ -381,8 +395,14 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
 
 ### 5.3 Deshacer
 
-- Toma el respaldo con fecha **más reciente** de `backups\` (orden por nombre),
-  lo usa para restaurar `config.txt` y lo mueve a `backups\usados\`.
+- Toma el respaldo con fecha **más reciente** de `backups\` (orden por nombre)
+  que sea restaurable, lo usa para restaurar `config.txt` y lo mueve a
+  `backups\usados\`.
+- **Include huérfano**: si el respaldo más reciente contiene
+  `Include: wzswitch\<X>.txt` y `X.txt` ya no existe en `perfiles_dir` (perfil
+  eliminado), **no se restaura**: ese respaldo se mueve a `backups\usados\` y se
+  continua con el siguiente más viejo. Si todos son huérfanos (o no hay
+  ninguno): "No hay cambios para deshacer."
 - **No** crea un respaldo nuevo del estado actual (así Deshacer se puede usar
   varias veces seguidas y vuelve atrás en la historia).
 - Antes de restaurar aplica el mismo **aviso de modificación externa** de 5.1;

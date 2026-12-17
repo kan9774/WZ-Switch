@@ -1,0 +1,4 @@
+# Perfil de prueba con filtros LSC y HSC (ESPECIFICACION 3.1)
+# LSC = low shelf, HSC = high shelf; forma con Fc / Gain / Q
+Filter 1: ON LSC Fc 100 Hz Gain 4 dB Q 0.707
+Filter 2: ON HSC Fc 8000 Hz Gain 3 dB Q 0.707

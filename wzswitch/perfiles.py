@@ -17,7 +17,7 @@ FREC_MIN = 20.0
 FREC_MAX = 20000.0
 Q_DEFECTO_LS_HS = 0.707
 
-TIPOS_PREAMP = ("PK", "LS", "HS")
+TIPOS_PREAMP = ("PK", "LS", "HS", "LSC", "HSC")
 TIPOS_SOLO_FC = ("LP", "LPQ", "HP", "HPQ", "BP", "NO")
 TIPOS_CONOCIDOS = TIPOS_PREAMP + TIPOS_SOLO_FC
 
@@ -64,12 +64,32 @@ INCLUIDOS = [
     },
 ]
 
-_RE_PREAMP = re.compile(r"^\s*Preamp\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*dB\s*$", re.IGNORECASE)
+# El separador decimal del Preamp es punto (ESPECIFICACION 3.1): una coma se
+# rechaza con mensaje claro, no se acepta ni se normaliza en silencio.
+_RE_PREAMP = re.compile(r"^\s*Preamp\s*:\s*([+-]?\d+(?:\.\d+)?)\s*dB\s*$", re.IGNORECASE)
 _RE_FILTER = re.compile(r"^\s*Filter\s*(\d+)?\s*:\s*(.*)$", re.IGNORECASE)
 _RE_ON_OFF = re.compile(r"^(ON|OFF)\b", re.IGNORECASE)
 _RE_FC = re.compile(r"\bFc\s*([+-]?\d+(?:[.,]\d+)?)\s*Hz\b", re.IGNORECASE)
 _RE_GAIN = re.compile(r"\bGain\s*([+-]?\d+(?:[.,]\d+)?)\s*dB\b", re.IGNORECASE)
 _RE_Q = re.compile(r"\bQ\s*([+-]?\d+(?:[.,]\d+)?)\b", re.IGNORECASE)
+# Detección de un `Preamp:` con coma decimal, para el mensaje claro de rechazo.
+_RE_PREAMP_INICIO = re.compile(r"^\s*Preamp\s*:", re.IGNORECASE)
+_RE_COMA_DECIMAL = re.compile(r"\d\s*,\s*\d")
+# Pendiente en dB/octava al inicio de LSC/HSC (forma no soportada para preamp).
+_RE_PENDIENTE_SHELF = re.compile(r"^\s*[+-]?\d+(?:[.,]\d+)?\s*dB\b", re.IGNORECASE)
+
+
+def mensaje_preamp_con_coma(directivas) -> str | None:
+    """Si una directiva es un `Preamp:` con coma decimal, devuelve un mensaje
+    claro pidiendo punto; si ninguna lo es, `None` (ESPECIFICACION 3.1).
+    """
+    for numero, texto in directivas:
+        if _RE_PREAMP_INICIO.match(texto) and _RE_COMA_DECIMAL.search(texto):
+            return (
+                f"El Preamp de la línea {numero} usa coma como separador decimal. "
+                "WZ Switch solo acepta punto: escribí «Preamp: -6.2 dB»."
+            )
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +140,11 @@ def _parsear_cuerpo_filtro(cuerpo: str, numero_linea: int, linea_original: str):
     params = partes[1] if len(partes) > 1 else ""
     if tipo not in TIPOS_CONOCIDOS:
         return None, f"tipo desconocido '{partes[0]}'"
+    if tipo in ("LSC", "HSC") and _RE_PENDIENTE_SHELF.match(params):
+        return None, (
+            f"{tipo} con pendiente en dB/octava no es compatible con el cálculo "
+            "de preamp; use la forma con Fc, Gain y Q"
+        )
 
     fc = gain = q = None
     m = _RE_FC.search(params)
@@ -142,7 +167,7 @@ def _parsear_cuerpo_filtro(cuerpo: str, numero_linea: int, linea_original: str):
             return None, "PK requiere Gain"
         if q is None or not math.isfinite(q):
             return None, "PK requiere Q"
-    elif tipo in ("LS", "HS"):
+    elif tipo in ("LS", "HS", "LSC", "HSC"):
         if gain is None or not math.isfinite(gain):
             return None, f"{tipo} requiere Gain"
         if q is None:
@@ -244,7 +269,7 @@ def _coeficientes_biquad(tipo: str, fc: float, gain_db: float, q: float, fs: flo
     if tipo == "PK":
         b = (1 + alpha * a_coef, -2 * cs, 1 - alpha * a_coef)
         a = (1 + alpha / a_coef, -2 * cs, 1 - alpha / a_coef)
-    elif tipo == "LS":
+    elif tipo in ("LS", "LSC"):
         b = (
             a_coef * ((a_coef + 1) - (a_coef - 1) * cs + beta),
             2 * a_coef * ((a_coef - 1) - (a_coef + 1) * cs),
@@ -255,7 +280,7 @@ def _coeficientes_biquad(tipo: str, fc: float, gain_db: float, q: float, fs: flo
             -2 * ((a_coef - 1) + (a_coef + 1) * cs),
             (a_coef + 1) + (a_coef - 1) * cs - beta,
         )
-    elif tipo == "HS":
+    elif tipo in ("HS", "HSC"):
         b = (
             a_coef * ((a_coef + 1) + (a_coef - 1) * cs + beta),
             -2 * a_coef * ((a_coef - 1) + (a_coef + 1) * cs),

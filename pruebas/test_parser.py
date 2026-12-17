@@ -1,6 +1,6 @@
 """Pruebas del parser de perfiles (ESPECIFICACION 3.1)."""
 
-from wzswitch.perfiles import parsear_texto
+from wzswitch.perfiles import mensaje_preamp_con_coma, parsear_texto
 
 
 def test_autoeq_con_numero_de_filtro():
@@ -57,9 +57,13 @@ def test_comentario_al_final_de_linea():
     assert "comentario" in f.linea
 
 
-def test_preamp_con_coma_decimal():
+def test_preamp_con_coma_decimal_se_rechaza():
+    # El separador decimal del Preamp es punto: la coma no se acepta (ESPEC. 3.1).
     perfil = parsear_texto("Preamp: -6,2 dB\nFilter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41\n")
-    assert perfil.preamp == -6.2
+    assert perfil.preamp is None
+    assert len(perfil.filtros) == 1  # el filtro sigue siendo válido
+    # la línea con coma queda como directiva desconocida
+    assert any("Preamp" in texto for _, texto in perfil.directivas_desconocidas)
 
 
 def test_lineas_invalidas_con_numero_de_linea():
@@ -128,3 +132,35 @@ def test_saltos_de_linea_windows():
     perfil = parsear_texto("Preamp: -3 dB\r\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.41\r\n")
     assert perfil.preamp == -3.0
     assert len(perfil.filtros) == 1
+
+
+def test_lsc_y_hsc_validos():
+    # LSC/HSC entran al parser y al cálculo de preamp como LS/HS (ESPECIFICACION 3.1).
+    perfil = parsear_texto(
+        "Filter 1: ON LSC Fc 100 Hz Gain 4 dB Q 0.707\n"
+        "Filter 2: ON HSC Fc 8000 Hz Gain 3 dB\n"
+    )
+    assert perfil.lineas_invalidas == []
+    assert [f.tipo for f in perfil.filtros] == ["LSC", "HSC"]
+    assert perfil.filtros[0].q == 0.707
+    assert perfil.filtros[1].q == 0.707  # Q por defecto cuando se omite
+
+
+def test_lsc_con_pendiente_en_db_es_invalida():
+    # La forma con pendiente (dB/octava) no se soporta para el preamp: la línea
+    # se marca inválida y no genera filtro (ESPECIFICACION 3.1).
+    perfil = parsear_texto("Filter 1: ON LSC 10.8 dB Fc 300 Hz Gain 5.0 dB\n")
+    assert perfil.filtros == []
+    assert len(perfil.lineas_invalidas) == 1
+    assert perfil.lineas_invalidas[0][0] == 1  # número de línea
+
+
+def test_mensaje_preamp_con_coma():
+    perfil = parsear_texto("Preamp: -6,2 dB\nFilter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41\n")
+    msg = mensaje_preamp_con_coma(perfil.directivas_desconocidas)
+    assert msg is not None
+    assert "coma" in msg.lower()
+    assert "punto" in msg.lower()
+    # un Preamp con punto no dispara el mensaje
+    ok = parsear_texto("Preamp: -6.2 dB\n")
+    assert mensaje_preamp_con_coma(ok.directivas_desconocidas) is None

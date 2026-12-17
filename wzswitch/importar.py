@@ -13,6 +13,7 @@ from .perfiles import (
     aplicar_preamp_al_texto,
     evaluar_preamp,
     leer_texto,
+    mensaje_preamp_con_coma,
     parsear_texto,
 )
 from .util import nombre_seguro, sello_tiempo_iso
@@ -73,6 +74,9 @@ def importar_perfil(rutas, origen, nombre=None, modelo=None, preamp="preguntar")
 
     perfil = parsear_texto(texto)
     if perfil.directivas_desconocidas:
+        mensaje_coma = mensaje_preamp_con_coma(perfil.directivas_desconocidas)
+        if mensaje_coma:
+            return resultado_error(mensaje_coma)
         numero, contenido = perfil.directivas_desconocidas[0]
         return resultado_error(
             f"No parece un perfil de Equalizer APO o AutoEq "

@@ -91,6 +91,24 @@ def test_aplicar_crea_respaldo_fechado_y_original(rutas):
     assert fechados[0].read_bytes() == b"# config original\n"
 
 
+def test_aplicar_mismo_perfil_dos_veces_es_no_op(rutas):
+    # Primera aplicación: escribe y crea un respaldo fechado.
+    config_apo.aplicar_perfil_a_config(rutas, cargar_estado(rutas), "Juego.txt")
+    assert len(_fechados(rutas)) == 1
+
+    # Segunda aplicación del mismo perfil: no reescribe ni crea respaldo (ESPEC. 5.1).
+    estado = cargar_estado(rutas)
+    resultado = config_apo.aplicar_perfil_a_config(rutas, estado, "Juego.txt")
+    assert resultado.ok
+    assert resultado.codigo == "ok"
+    assert resultado.datos["cambio"] is False
+    assert len(_fechados(rutas)) == 1  # sigue habiendo un solo respaldo fechado
+
+    nuevo = cargar_estado(rutas)
+    assert nuevo["perfil_activo"] == "Juego.txt"
+    assert nuevo["eq_encendido"] is True
+
+
 def test_aviso_externo_sin_forzar(rutas):
     config_apo.aplicar_perfil_a_config(rutas, cargar_estado(rutas), "Juego.txt")
     Path(rutas.config_txt).write_bytes(b"# modificado por fuera\n")
@@ -164,6 +182,30 @@ def test_deshacer_restaura_un_perfil_anterior(rutas):
     nuevo = cargar_estado(rutas)
     assert nuevo["perfil_activo"] == "Juego.txt"
     assert nuevo["eq_encendido"] is True
+
+
+def test_deshacer_saltea_include_huerfano(rutas):
+    # Aplicar Juego y luego Musica deja dos respaldos; el más reciente apunta a
+    # Juego.txt (el perfil previo a Musica).
+    config_apo.aplicar_perfil_a_config(rutas, cargar_estado(rutas), "Juego.txt")
+    config_apo.aplicar_perfil_a_config(rutas, cargar_estado(rutas), "Musica.txt")
+
+    # Borrar Juego.txt: el respaldo "Include Juego" queda huérfano (ESPEC. 5.3).
+    (Path(rutas.perfiles_dir) / "Juego.txt").unlink()
+
+    resultado = config_apo.deshacer(rutas, cargar_estado(rutas))
+    assert resultado.ok
+    assert resultado.datos["deshizo"] is True
+    assert resultado.datos["omitidos"] == 1
+    # Saltó el respaldo huérfano y restauró el anterior (el config original).
+    assert _leer_config(rutas) == "# config original\n"
+
+    nuevo = cargar_estado(rutas)
+    assert nuevo["perfil_activo"] is None
+    assert nuevo["eq_encendido"] is False
+    # El huérfano y el restaurado quedaron en `usados`; no hay respaldos fechados.
+    assert _fechados(rutas) == []
+    assert len(list(Path(rutas.usados_dir).glob("config_*.txt"))) == 2
 
 
 def test_deshacer_aviso_externo_sin_forzar(rutas):

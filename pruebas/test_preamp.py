@@ -139,6 +139,19 @@ def test_ls_y_hs_compensados_por_el_preamp():
     assert max(v + evaluacion.propuesta for v in combinada) <= 0.05
 
 
+def test_lsc_y_hsc_compensados_por_el_preamp():
+    # LSC/HSC entran al cálculo de preamp con las fórmulas de LS/HS (ESPEC. 3.2).
+    perfil = _perfil([
+        "Filter 1: ON LSC Fc 100 Hz Gain 6 dB Q 0.7",
+        "Filter 2: ON HSC Fc 4000 Hz Gain 6 dB Q 0.7",
+    ])
+    evaluacion = evaluar_preamp(perfil)
+    assert evaluacion.pico_db > 0
+    assert evaluacion.propuesta is not None
+    combinada = respuesta_combinada_db(perfil.filtros)
+    assert max(v + evaluacion.propuesta for v in combinada) <= 0.05
+
+
 def test_grilla_logaritmica():
     grilla = grilla_frecuencias()
     assert len(grilla) == 4096
