@@ -3,6 +3,7 @@
 import math
 
 from wzswitch.perfiles import (
+    _coeficientes_biquad,
     aplicar_preamp_al_texto,
     calcular_pico_db,
     evaluar_preamp,
@@ -128,6 +129,8 @@ def test_tras_aplicar_propuesta_no_supera_menos_005():
 
 
 def test_ls_y_hs_compensados_por_el_preamp():
+    # Con Q, LS/HS desplazan la esquina al centro (fuente APO, ESPEC. 3.2);
+    # el preamp se calcula con esa respuesta y la compensa.
     perfil = _perfil([
         "Filter 1: ON LS Fc 100 Hz Gain 6 dB Q 0.7",
         "Filter 2: ON HS Fc 4000 Hz Gain 6 dB Q 0.7",
@@ -145,6 +148,78 @@ def test_lsc_y_hsc_compensados_por_el_preamp():
         "Filter 1: ON LSC Fc 100 Hz Gain 6 dB Q 0.7",
         "Filter 2: ON HSC Fc 4000 Hz Gain 6 dB Q 0.7",
     ])
+    evaluacion = evaluar_preamp(perfil)
+    assert evaluacion.pico_db > 0
+    assert evaluacion.propuesta is not None
+    combinada = respuesta_combinada_db(perfil.filtros)
+    assert max(v + evaluacion.propuesta for v in combinada) <= 0.05
+
+
+def _ref_coeficientes_shelf(tipo, fc, gain_db, q, fs=48000.0):
+    """Implementación de referencia transcrita del fuente de Equalizer APO
+    (BiQuadFilterFactory.cpp + BiQuadFilter.cpp + BiQuad.cpp), GPL-2.0."""
+    a = 10 ** (gain_db / 40)
+    if q is None:
+        freq = fc  # sin Q ni pendiente: S = 0.9 y Fc directa
+    else:
+        freq = fc
+        if tipo in ("LS", "HS"):
+            # BiQuadFilter.cpp: esquina -> centro (ajuste DCX2496).
+            s_eq = 1.0 / ((1.0 / (q * q) - 2.0) / (a + 1.0 / a) + 1.0)
+            factor = 10.0 ** (abs(gain_db) / 80.0 / s_eq)
+            freq = freq * factor if tipo == "LS" else freq / factor
+    w0 = 2 * math.pi * freq / fs
+    sn = math.sin(w0)
+    cs = math.cos(w0)
+    if q is None:
+        alpha = sn / 2 * math.sqrt((a + 1 / a) * (1 / 0.9 - 1) + 2)
+    else:
+        alpha = sn / (2 * q)
+    beta = 2 * math.sqrt(a) * alpha
+    if tipo in ("LS", "LSC"):
+        b = (a * ((a + 1) - (a - 1) * cs + beta),
+             2 * a * ((a - 1) - (a + 1) * cs),
+             a * ((a + 1) - (a - 1) * cs - beta))
+        a_coef = ((a + 1) + (a - 1) * cs + beta,
+                  -2 * ((a - 1) + (a + 1) * cs),
+                  (a + 1) + (a - 1) * cs - beta)
+    else:
+        b = (a * ((a + 1) + (a - 1) * cs + beta),
+             -2 * a * ((a - 1) + (a + 1) * cs),
+             a * ((a + 1) + (a - 1) * cs - beta))
+        a_coef = ((a + 1) - (a - 1) * cs + beta,
+                  2 * ((a - 1) - (a + 1) * cs),
+                  (a + 1) - (a - 1) * cs - beta)
+    a0 = a_coef[0]
+    return tuple(x / a0 for x in a_coef), tuple(x / a0 for x in b)
+
+
+def test_shelf_con_q_iguala_la_referencia_del_fuente_apo():
+    # LS/HS desplazan la esquina al centro; LSC/HSC no. Referencia transcrita
+    # del fuente (ver _ref_coeficientes_shelf).
+    casos = [("LS", 0.6473), ("HS", 0.7), ("LSC", 0.6473), ("HSC", 1.2),
+             ("LS", None), ("HS", None), ("LSC", None), ("HSC", None)]
+    for tipo, q in casos:
+        a_impl, b_impl = _coeficientes_biquad(tipo, 300.0, 5.0, q)
+        a_ref, b_ref = _ref_coeficientes_shelf(tipo, 300.0, 5.0, q)
+        for i in range(3):
+            assert math.isclose(a_impl[i], a_ref[i], rel_tol=1e-12)
+            assert math.isclose(b_impl[i], b_ref[i], rel_tol=1e-12)
+
+
+def test_ls_con_q_no_es_lo_mismo_que_lsc_con_q():
+    # El desplazamiento de esquina cambia la respuesta en la banda de
+    # transición: LS con Q != LSC con Q (mismo Fc/Gain/Q).
+    a_ls, b_ls = _coeficientes_biquad("LS", 300.0, 5.0, 0.6473)
+    a_lsc, b_lsc = _coeficientes_biquad("LSC", 300.0, 5.0, 0.6473)
+    assert not math.isclose(b_ls[1], b_lsc[1], rel_tol=1e-9)
+
+
+def test_shelf_sin_q_usa_s_09_y_entra_al_preamp():
+    # Sin Q ni pendiente: S = 0.9 (fuente APO) y el filtro entra al preamp
+    # (q queda en None, no se inventa 0.707).
+    perfil = _perfil(["Filter 1: ON LS Fc 100 Hz Gain 6 dB"])
+    assert perfil.filtros[0].q is None
     evaluacion = evaluar_preamp(perfil)
     assert evaluacion.pico_db > 0
     assert evaluacion.propuesta is not None

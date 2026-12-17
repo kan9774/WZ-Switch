@@ -1,8 +1,9 @@
 """Parser de perfiles Equalizer APO, cálculo de preamp y perfiles incluidos.
 
 El cálculo de preamp implementa las magnitudes de biquads RBJ que usa
-Equalizer APO (fórmulas documentadas en ESPECIFICACION.md 3.2). Solo
-biblioteca estándar.
+Equalizer APO (fórmulas documentadas en ESPECIFICACION.md 3.2). La
+semántica de los shelves (S = 0.9 sin Q; esquina→centro en LS/HS con Q)
+está verificada contra el fuente de APO. Solo biblioteca estándar.
 """
 
 import math
@@ -15,7 +16,9 @@ FS_CALCULO = 48000.0
 PUNTOS_GRILLA = 4096
 FREC_MIN = 20.0
 FREC_MAX = 20000.0
-Q_DEFECTO_LS_HS = 0.707
+# Sin Q ni pendiente, Equalizer APO usa S = 0.9 en los shelves
+# (filters/BiQuadFilterFactory.cpp), no Q = 0.707.
+S_DEFECTO_SHELF = 0.9
 
 TIPOS_PREAMP = ("PK", "LS", "HS", "LSC", "HSC")
 TIPOS_SOLO_FC = ("LP", "LPQ", "HP", "HPQ", "BP", "NO")
@@ -140,7 +143,7 @@ def _parsear_cuerpo_filtro(cuerpo: str, numero_linea: int, linea_original: str):
     params = partes[1] if len(partes) > 1 else ""
     if tipo not in TIPOS_CONOCIDOS:
         return None, f"tipo desconocido '{partes[0]}'"
-    if tipo in ("LSC", "HSC") and _RE_PENDIENTE_SHELF.match(params):
+    if tipo in ("LS", "HS", "LSC", "HSC") and _RE_PENDIENTE_SHELF.match(params):
         return None, (
             f"{tipo} con pendiente en dB/octava no es compatible con el cálculo "
             "de preamp; use la forma con Fc, Gain y Q"
@@ -170,8 +173,7 @@ def _parsear_cuerpo_filtro(cuerpo: str, numero_linea: int, linea_original: str):
     elif tipo in ("LS", "HS", "LSC", "HSC"):
         if gain is None or not math.isfinite(gain):
             return None, f"{tipo} requiere Gain"
-        if q is None:
-            q = Q_DEFECTO_LS_HS
+        # Sin Q, `q` queda en None: APO usa S = 0.9 (ver _coeficientes_biquad).
     else:
         # LP, LPQ, HP, HPQ, BP, NO: bast con Fc numérico.
         if gain is not None and not math.isfinite(gain):
@@ -259,11 +261,38 @@ def grilla_frecuencias() -> tuple:
     return _GRILLA
 
 
-def _coeficientes_biquad(tipo: str, fc: float, gain_db: float, q: float, fs: float = FS_CALCULO):
-    """Coeficientes RBJ de un biquad; devuelve `(a, b)` normalizados por a0=1."""
+def _coeficientes_biquad(tipo: str, fc: float, gain_db: float, q: float | None, fs: float = FS_CALCULO):
+    """Coeficientes RBJ de un biquad; devuelve `(a, b)` normalizados por a0=1.
+
+    Semántica de shelves verificada contra el fuente de Equalizer APO
+    (`filters/BiQuadFilterFactory.cpp`, `filters/BiQuadFilter.cpp`,
+    `filters/BiQuad.cpp`):
+      * sin Q ni pendiente: APO usa `S = 0.9` y la `Fc` directa como centro;
+      * con Q: `LS`/`HS` tratan la `Fc` como frecuencia de esquina y la
+        desplazan al centro (ajuste «DCX2496»); `LSC`/`HSC` la usan directa.
+    """
     a_coef = 10 ** (gain_db / 40.0)
-    w0 = 2 * math.pi * fc / fs
-    alpha = math.sin(w0) / (2 * q)
+    if tipo in ("LS", "HS", "LSC", "HSC"):
+        if q is None:
+            # Sin Q (y sin pendiente): S = 0.9 y Fc directa, como en APO.
+            w0 = 2 * math.pi * fc / fs
+            alpha = math.sin(w0) / 2.0 * math.sqrt(
+                (a_coef + 1.0 / a_coef) * (1.0 / S_DEFECTO_SHELF - 1.0) + 2.0
+            )
+        else:
+            fc_centro = fc
+            if tipo in ("LS", "HS"):
+                # La Fc es frecuencia de esquina: desplazar al centro como APO.
+                s_eq = 1.0 / ((1.0 / (q * q) - 2.0) / (a_coef + 1.0 / a_coef) + 1.0)
+                expo = abs(gain_db) / 80.0 / s_eq if s_eq > 0 else math.inf
+                factor = 10.0 ** min(expo, 300.0)  # acotado para no desbordar float
+                fc_centro = fc * factor if tipo == "LS" else fc / factor
+            w0 = 2 * math.pi * fc_centro / fs
+            alpha = math.sin(w0) / (2.0 * q)
+    else:
+        # PK: el parser exige Q.
+        w0 = 2 * math.pi * fc / fs
+        alpha = math.sin(w0) / (2 * q)
     beta = 2 * math.sqrt(a_coef) * alpha
     cs = math.cos(w0)
     if tipo == "PK":
@@ -310,11 +339,13 @@ def _magnitud_db(a, b, frec: float, fs: float = FS_CALCULO) -> float:
 
 
 def _filtros_para_preamp(filtros) -> list:
-    """Filtros activos de tipo PK/LS/HS con datos completos."""
+    """Filtros activos PK/LS/HS/LSC/HSC; los shelves aceptan `q` ausente
+    (APO usa S = 0.9), PK exige Q."""
     return [
         f
         for f in filtros
-        if f.activo and f.tipo in TIPOS_PREAMP and f.fc and f.gain is not None and f.q
+        if f.activo and f.tipo in TIPOS_PREAMP and f.fc and f.gain is not None
+        and (f.q is not None or f.tipo != "PK")
     ]
 
 

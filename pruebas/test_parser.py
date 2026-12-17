@@ -115,7 +115,8 @@ def test_ls_y_hs_con_q_opcional():
         "Filter 2: ON HS Fc 4000 Hz Gain 3 dB Q 0.8\n"
     )
     ls, hs = perfil.filtros
-    assert ls.tipo == "LS" and ls.q == 0.707
+    # Sin Q, q queda en None: APO usa S = 0.9 (ESPECIFICACION 3.1/3.2).
+    assert ls.tipo == "LS" and ls.q is None
     assert hs.tipo == "HS" and hs.q == 0.8
 
 
@@ -143,7 +144,7 @@ def test_lsc_y_hsc_validos():
     assert perfil.lineas_invalidas == []
     assert [f.tipo for f in perfil.filtros] == ["LSC", "HSC"]
     assert perfil.filtros[0].q == 0.707
-    assert perfil.filtros[1].q == 0.707  # Q por defecto cuando se omite
+    assert perfil.filtros[1].q is None  # sin Q: APO usa S = 0.9
 
 
 def test_lsc_con_pendiente_en_db_es_invalida():
@@ -153,6 +154,18 @@ def test_lsc_con_pendiente_en_db_es_invalida():
     assert perfil.filtros == []
     assert len(perfil.lineas_invalidas) == 1
     assert perfil.lineas_invalidas[0][0] == 1  # número de línea
+
+
+def test_ls_y_hs_con_pendiente_en_db_son_invalidas():
+    # La pendiente (dB/octava) no se soporta para el preamp en ningún shelf
+    # (ESPECIFICACION 3.1); APO sí la admite (S = pendiente/12), pero fuera
+    # del alcance del cálculo de preamp de WZ Switch.
+    perfil = parsear_texto(
+        "Filter 1: ON LS 6 dB Fc 300 Hz Gain 5 dB\n"
+        "Filter 2: ON HS 10.8 dB Fc 3000 Hz Gain 5 dB\n"
+    )
+    assert perfil.filtros == []
+    assert len(perfil.lineas_invalidas) == 2
 
 
 def test_mensaje_preamp_con_coma():

@@ -168,12 +168,20 @@ D:\WZ Audio Gral\
 - `Filter:` → `^\s*Filter\s*(\d+)?\s*:\s*(.*)$` (sin distinguir mayúsculas).
   El cuerpo es: `[ON|OFF] <TIPO> <parámetros>`. Si no dice ON/OFF, es ON.
   - `PK`: requiere `Fc <n> Hz`, `Gain <n> dB`, `Q <n>`.
-  - `LS` / `HS`: requieren `Fc`, `Gain`; `Q` opcional (por defecto `0.707`).
-  - `LSC` / `HSC`: low/high-shelf con la misma forma que `LS`/`HS` (`Fc`,
-    `Gain`, `Q` opcional por defecto `0.707`); entran al cálculo del preamp con
-    las mismas fórmulas RBJ de `LS`/`HS`. La variante de APO con pendiente en
-    dB/octava (`LSC 10.8 dB Fc 300 Hz Gain 5 dB`) **no** se soporta para el
-    cálculo del preamp: esa línea se marca inválida con un motivo claro.
+  - `LS` / `HS`: requieren `Fc`, `Gain`; `Q` opcional. Verificado contra el
+    fuente de Equalizer APO (`filters/BiQuadFilterFactory.cpp`,
+    `filters/BiQuadFilter.cpp`): con `Q`, la `Fc` es la **frecuencia de
+    esquina** y APO la desplaza al centro para calcular (fórmula en 3.2);
+    sin `Q` y sin pendiente, APO usa `S = 0.9` (no `Q = 0.707`) y la `Fc`
+    directa como frecuencia central.
+  - `LSC` / `HSC`: low/high-shelf; en APO mapean a los mismos tipos
+    `LOW_SHELF`/`HIGH_SHELF`, pero su `Fc` se usa **directa como frecuencia
+    central** (no se desplaza). Sin `Q` usan `S = 0.9`. Entran al cálculo del
+    preamp con las fórmulas de 3.2.
+  - La variante de APO con pendiente en dB/octava (`LS 6 dB Fc ...`,
+    `LSC 10.8 dB Fc ...`) **no** se soporta para el cálculo del preamp: esa
+    línea se marca inválida con un motivo claro (aplica a `LS`, `HS`, `LSC` y
+    `HSC`).
   - Otros tipos reconocidos de APO (`LP`, `LPQ`, `HP`, `HPQ`, `BP`, `NO`):
     cuentan como línea de filtro válida si tienen `Fc` numérico, pero **no**
     entran en el cálculo del preamp y generan una advertencia.
@@ -189,10 +197,19 @@ D:\WZ Audio Gral\
 
 - Frecuencia de muestreo de cálculo: **48000 Hz**.
 - Implementar la magnitud de biquads RBJ (las mismas fórmulas que usa
-  Equalizer APO) para `PK`, `LS`, `HS`, `LSC`, `HSC` (`LSC`/`HSC` usan las
-  mismas fórmulas que `LS`/`HS`):
-  - `A = 10^(gain/40)`, `w0 = 2*pi*fc/fs`, `alpha = sin(w0)/(2*Q)`,
-    `beta = 2*sqrt(A)*alpha`, `cs = cos(w0)`.
+  Equalizer APO, verificadas contra su fuente) para `PK`, `LS`, `HS`, `LSC`,
+  `HSC`:
+  - `A = 10^(gain/40)`, `beta = 2*sqrt(A)*alpha`, `cs = cos(w0)`.
+  - `PK`: `w0 = 2*pi*fc/fs`, `alpha = sin(w0)/(2*Q)`.
+  - Shelves **con `Q`**: `alpha = sin(w0)/(2*Q)` con `w0 = 2*pi*fc_centro/fs`;
+    `fc_centro` (verificado en `filters/BiQuadFilter.cpp`, ajuste «DCX2496»):
+    - `LS`/`HS`: la `Fc` declarada es frecuencia de esquina.
+      `s_eq = 1/((1/Q² - 2)/(A + 1/A) + 1)`; `factor = 10^(|gain|/80/s_eq)`;
+      `fc_centro = fc*factor` (`LS`) o `fc/factor` (`HS`).
+    - `LSC`/`HSC`: `fc_centro = fc` (la `Fc` ya es central).
+  - Shelves **sin `Q`** (y sin pendiente): APO usa `S = 0.9`
+    (`filters/BiQuadFilterFactory.cpp`) y `fc_centro = fc`:
+    `alpha = sin(w0)/2 * sqrt((A + 1/A)*(1/S - 1) + 2)`, `w0 = 2*pi*fc/fs`.
   - `PK`: `b0=1+alpha*A, b1=-2*cs, b2=1-alpha*A, a0=1+alpha/A, a1=-2*cs, a2=1-alpha/A`.
   - `LS`: `b0=A*((A+1)-(A-1)*cs+beta)`, `b1=2*A*((A-1)-(A+1)*cs)`,
     `b2=A*((A+1)-(A-1)*cs-beta)`, `a0=(A+1)+(A-1)*cs+beta`,
@@ -200,6 +217,9 @@ D:\WZ Audio Gral\
   - `HS`: `b0=A*((A+1)+(A-1)*cs+beta)`, `b1=-2*A*((A-1)+(A+1)*cs)`,
     `b2=A*((A+1)+(A-1)*cs-beta)`, `a0=(A+1)-(A-1)*cs+beta`,
     `a1=2*((A-1)-(A+1)*cs)`, `a2=(A+1)-(A-1)*cs-beta`.
+  - `LSC` usa las fórmulas de `LS` y `HSC` las de `HS`; entre `LS`/`LSC` y
+    `HS`/`HSC` lo único que cambia es el tratamiento de la `Fc` (párrafos de
+    arriba).
   - Magnitud en dB a una frecuencia `f`:
     `mag_db = 20*log10(| (b0 + b1*z^-1 + b2*z^-2) / (a0 + a1*z^-1 + a2*z^-2) |)`
     con `z^-1 = e^(-j*2*pi*f/fs)` (evaluar con `complex`).
