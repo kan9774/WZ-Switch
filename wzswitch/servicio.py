@@ -95,6 +95,16 @@ def listar_salidas(rutas) -> list:
     return _listar_salidas_crudo(rutas)
 
 
+def perfil_existe(rutas, archivo: str) -> bool:
+    """True si el perfil `archivo` existe en `perfiles_dir` (solo lectura)."""
+    return _perfil_existe(rutas, archivo)
+
+
+def contar_respaldos(rutas) -> int:
+    """Cantidad de respaldos fechados de config.txt (para habilitar deshacer)."""
+    return config_apo.contar_respaldos(rutas)
+
+
 # ---------------------------------------------------------------------------
 # Escritura
 # ---------------------------------------------------------------------------
@@ -108,6 +118,15 @@ def aplicar_perfil(rutas, archivo: str, forzar: bool = False, estado=None):
 def deshacer(rutas, forzar: bool = False, estado=None):
     estado = _resolver_estado(rutas, estado)
     return config_apo.deshacer(rutas, estado, forzar=forzar)
+
+
+def previsualizar_importacion(rutas, origen):
+    """Valida un perfil externo y devuelve la propuesta de preamp, sin escribir.
+
+    Fachada de `importar.previsualizar_importacion` (S10): la UI la usa para
+    armar el diálogo de importación antes de copiar nada.
+    """
+    return importar_mod.previsualizar_importacion(rutas, origen)
 
 
 def importar_perfil(

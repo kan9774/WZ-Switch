@@ -38,22 +38,17 @@ def _normalizar_salto(texto: str) -> str:
     return texto.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def importar_perfil(rutas, origen, nombre=None, modelo=None, preamp="preguntar"):
-    """Importa el perfil del archivo `origen` a `perfiles_dir`.
+def _validar_origen(rutas, origen):
+    """Valida el archivo `origen` y calcula la propuesta de preamp.
 
-    `preamp` ∈ {"preguntar", "aceptar", "mantener"}. Con "preguntar" y una
-    propuesta de corrección devuelve `codigo="requiere_confirmacion"` sin
-    escribir nada; el llamador decide y reintenta con "aceptar" o "mantener".
+    Si todo es correcto devuelve `(texto, perfil, evaluacion)`; si algo falla,
+    un `Resultado` de error con el mismo mensaje que usaría `importar_perfil`.
+    No copia ni escribe nada.
     """
     if rutas.perfiles_dir is None:
         return resultado_error(
             "Equalizer APO no está instalado o no se encontró su carpeta de "
             "configuración."
-        )
-    if preamp not in MODOS_PREAMP:
-        return resultado_error(
-            f"Modo de preamp no válido: {preamp}. Use {'/'.join(MODOS_PREAMP)}.",
-            "validacion",
         )
 
     origen = Path(origen)
@@ -89,7 +84,61 @@ def importar_perfil(rutas, origen, nombre=None, modelo=None, preamp="preguntar")
             "importar."
         )
 
-    evaluacion = evaluar_preamp(perfil)
+    return texto, perfil, evaluar_preamp(perfil)
+
+
+def previsualizar_importacion(rutas, origen):
+    """Valida un perfil externo y propone el preamp, sin copiar ni escribir.
+
+    Reutiliza `_validar_origen`, la misma validación que `importar_perfil`.
+    En éxito devuelve `datos` con los campos que necesita el diálogo de
+    importación: `nombre_original`, `propuesta`, `preamp_actual`, `pico_db`,
+    `necesario`, `motivo`, `filtros_validos`, `lineas_invalidas`,
+    `advertencias` y `archivo_sugerido`. Los errores usan `codigo="validacion"`
+    con el mismo mensaje que devolvería `importar_perfil`.
+    """
+    validacion = _validar_origen(rutas, origen)
+    if not isinstance(validacion, tuple):
+        return resultado_error(validacion.mensaje, "validacion", validacion.datos)
+
+    _texto, perfil, evaluacion = validacion
+    origen = Path(origen)
+    return resultado_ok(
+        "Perfil válido.",
+        {
+            "nombre_original": origen.stem,
+            "propuesta": evaluacion.propuesta,
+            "preamp_actual": evaluacion.preamp_actual,
+            "pico_db": evaluacion.pico_db,
+            "necesario": evaluacion.necesario,
+            "motivo": evaluacion.motivo,
+            "filtros_validos": sum(1 for f in perfil.filtros if f.activo),
+            "lineas_invalidas": len(perfil.lineas_invalidas),
+            "advertencias": list(evaluacion.advertencias),
+            "archivo_sugerido": nombre_seguro(origen.name),
+        },
+    )
+
+
+def importar_perfil(rutas, origen, nombre=None, modelo=None, preamp="preguntar"):
+    """Importa el perfil del archivo `origen` a `perfiles_dir`.
+
+    `preamp` ∈ {"preguntar", "aceptar", "mantener"}. Con "preguntar" y una
+    propuesta de corrección devuelve `codigo="requiere_confirmacion"` sin
+    escribir nada; el llamador decide y reintenta con "aceptar" o "mantener".
+    """
+    if preamp not in MODOS_PREAMP:
+        return resultado_error(
+            f"Modo de preamp no válido: {preamp}. Use {'/'.join(MODOS_PREAMP)}.",
+            "validacion",
+        )
+
+    validacion = _validar_origen(rutas, origen)
+    if not isinstance(validacion, tuple):
+        return validacion
+    texto, perfil, evaluacion = validacion
+
+    origen = Path(origen)
     base_nombre = nombre if nombre is not None else origen.name
     sugerido = nombre_seguro(base_nombre)
 

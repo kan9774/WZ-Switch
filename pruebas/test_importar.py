@@ -213,3 +213,114 @@ def test_importar_perfiles_dir_none_es_error(tmp_path, datos_dir):
     )
     assert not resultado.ok
     assert "no está instalado" in resultado.mensaje.lower()
+
+
+# ---------------------------------------------------------------------------
+# previsualizar_importacion (Paso 3, ESPECIFICACION 8.4)
+# ---------------------------------------------------------------------------
+
+
+def _archivos_bajo(dir):
+    """Rutas relativas de todos los archivos bajo `dir` (para comparar árboles)."""
+    return sorted(str(p.relative_to(dir)) for p in Path(dir).rglob("*") if p.is_file())
+
+
+def test_previsualizar_valido_no_escribe_nada(rutas_tmp, datos_dir):
+    antes = _archivos_bajo(rutas_tmp.config_dir)
+    resultado = importar_mod.previsualizar_importacion(
+        rutas_tmp, datos_dir / "autoeq_valido.txt"
+    )
+    assert resultado.ok
+    assert resultado.codigo == "ok"
+    datos = resultado.datos
+    assert datos["nombre_original"] == "autoeq_valido"
+    assert datos["preamp_actual"] is None
+    assert abs(datos["propuesta"] - (-6.0)) <= 0.15
+    assert datos["necesario"] is not None
+    assert datos["motivo"] == "falta"
+    assert datos["filtros_validos"] >= 1
+    assert datos["archivo_sugerido"] == "autoeq_valido.txt"
+    assert datos["lineas_invalidas"] == 0
+    # no se escribió nada (ni perfiles, ni estado, ni catálogo)
+    assert _archivos_bajo(rutas_tmp.config_dir) == antes
+
+
+def test_previsualizar_solo_cortes_sin_propuesta(rutas_tmp, tmp_path):
+    origen = tmp_path / "solo_cortes.txt"
+    origen.write_text(CORTES_SOLOS, encoding="utf-8")
+    resultado = importar_mod.previsualizar_importacion(rutas_tmp, origen)
+    assert resultado.ok
+    datos = resultado.datos
+    assert datos["propuesta"] is None
+    assert datos["necesario"] is None
+    assert datos["motivo"] is None
+    assert datos["filtros_validos"] == 2
+    assert datos["nombre_original"] == "solo_cortes"
+
+
+def test_previsualizar_archivo_invalido_mismo_mensaje_que_importar(rutas_tmp, datos_dir):
+    resultado = importar_mod.previsualizar_importacion(
+        rutas_tmp, datos_dir / "invalido_directiva.txt"
+    )
+    importacion = importar_mod.importar_perfil(
+        rutas_tmp, datos_dir / "invalido_directiva.txt", preamp="mantener"
+    )
+    assert not resultado.ok
+    assert resultado.codigo == "validacion"
+    assert not importacion.ok
+    assert resultado.mensaje == importacion.mensaje
+
+
+def test_previsualizar_coma_devuelve_validacion(rutas_tmp, tmp_path):
+    origen = tmp_path / "coma.txt"
+    origen.write_text(
+        "Preamp: -6,2 dB\nFilter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41\n",
+        encoding="utf-8",
+    )
+    pv = importar_mod.previsualizar_importacion(rutas_tmp, origen)
+    im = importar_mod.importar_perfil(rutas_tmp, origen, preamp="mantener")
+    assert not pv.ok
+    assert pv.codigo == "validacion"
+    assert pv.mensaje == im.mensaje
+
+
+def test_previsualizar_origen_inexistente(rutas_tmp, tmp_path):
+    resultado = importar_mod.previsualizar_importacion(
+        rutas_tmp, tmp_path / "no_existe.txt"
+    )
+    assert not resultado.ok
+    assert resultado.codigo == "validacion"
+    assert "No se encontró" in resultado.mensaje
+
+
+def test_servicio_previsualizar_delega(rutas_tmp, datos_dir):
+    from wzswitch import servicio
+
+    resultado = servicio.previsualizar_importacion(
+        rutas_tmp, datos_dir / "autoeq_valido.txt"
+    )
+    assert resultado.ok
+    assert resultado.datos["nombre_original"] == "autoeq_valido"
+
+
+def test_servicio_perfil_existe(rutas_tmp, datos_dir):
+    from wzswitch import servicio
+
+    assert servicio.perfil_existe(rutas_tmp, "autoeq_valido.txt") is False
+    servicio.importar_perfil(
+        rutas_tmp, datos_dir / "autoeq_valido.txt", preamp="mantener"
+    )
+    assert servicio.perfil_existe(rutas_tmp, "autoeq_valido.txt") is True
+
+
+def test_contar_respaldos_solo_cuenta_fechados(rutas_tmp):
+    from wzswitch import config_apo, servicio
+
+    assert config_apo.contar_respaldos(rutas_tmp) == 0
+    assert servicio.contar_respaldos(rutas_tmp) == 0
+    backups = Path(rutas_tmp.backups_dir)
+    backups.mkdir(parents=True, exist_ok=True)
+    (backups / "config_20240101_120000_000.txt").write_text("x", encoding="utf-8")
+    (backups / "config_original.txt").write_text("x", encoding="utf-8")
+    assert config_apo.contar_respaldos(rutas_tmp) == 1
+    assert servicio.contar_respaldos(rutas_tmp) == 1

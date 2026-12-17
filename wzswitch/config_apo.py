@@ -69,6 +69,11 @@ def _respaldos_fechados(rutas) -> list:
     return salida
 
 
+def contar_respaldos(rutas) -> int:
+    """Cantidad de respaldos fechados disponibles (para habilitar deshacer)."""
+    return len(_respaldos_fechados(rutas))
+
+
 def _podar_respaldos(rutas) -> None:
     """Deja como máximo `MAX_RESPALDOS` respaldos fechados (borra el más viejo)."""
     respaldos = _respaldos_fechados(rutas)
