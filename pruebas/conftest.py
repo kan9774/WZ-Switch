@@ -1,7 +1,11 @@
 """Fixtures compartidas: rutas temporales sin tocar el registro ni APO real."""
 
+import os
 import sys
 from pathlib import Path
+
+# La UI se prueba offscreen: nunca abrir ventanas reales durante pytest.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 

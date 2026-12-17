@@ -1,0 +1,705 @@
+"""Ventana principal de WZ Switch (ESPECIFICACION 8.2).
+
+Composición: encabezado con pastilla de estado, tarjeta de salida de audio,
+tarjeta de perfiles con grilla de tarjetas e interruptor de EQ, fila de
+acciones (deshabilitadas hasta el Paso 3) y línea de estado. Toda la lectura
+y escritura pasa por la fachada `wzswitch.servicio`.
+"""
+
+from pathlib import Path
+
+from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import servicio
+from .asistente import AsistenteConfiguracion
+from .widgets import PastillaEstado, SwitchEQ, TarjetaPerfil
+
+_PLANO = "Plano.txt"
+_INTERVALO_ESTADO_MS = 4000
+
+
+class Ventana(QMainWindow):
+    """Ventana única de WZ Switch."""
+
+    def __init__(self, rutas, demo: bool = False, gestor_atajos=None):
+        super().__init__()
+        self._rutas = rutas
+        self._demo = demo
+        self._gestor_atajos = gestor_atajos
+        self._tarjetas = {}
+        self._nombres_salidas = {}
+        self._ultimo_estado = {}
+        self._falta_config = False
+        self._operando = False
+        self._estado_seq = 0
+        self._seq_pendiente = None
+        self._timer_estado = QTimer(self)
+        self._timer_estado.setSingleShot(True)
+        self._timer_estado.timeout.connect(self._al_vencer_estado)
+
+        self.setWindowTitle("WZ Switch")
+        self.setMinimumSize(900, 640)
+        self.resize(900, 640)
+
+        self._construir_ui()
+        self._conectar_atajos()
+        self.refrescar()
+
+        if self._gestor_atajos is not None:
+            fallidos = self._gestor_atajos.iniciar(self)
+            if fallidos:
+                etiquetas = ", ".join(fallidos)
+                self.mostrar_estado(
+                    f"No se pudo usar {etiquetas}: otra app lo tiene tomado.", "aviso"
+                )
+    # -- construcción de la UI -----------------------------------------------------
+
+    def _construir_ui(self):
+        central = QWidget()
+        self.setCentralWidget(central)
+        raiz = QVBoxLayout(central)
+        raiz.setContentsMargins(24, 20, 24, 14)
+        raiz.setSpacing(14)
+
+        raiz.addLayout(self._construir_encabezado())
+        raiz.addWidget(self._construir_tarjeta_salida())
+        raiz.addWidget(self._construir_tarjeta_perfiles(), 1)
+        raiz.addLayout(self._construir_fila_acciones())
+
+        self._linea_estado = QLabel("", central)
+        self._linea_estado.setObjectName("lineaEstado")
+        self._linea_estado.setProperty("tipo", "info")
+        self._linea_estado.setWordWrap(True)
+        raiz.addWidget(self._linea_estado)
+
+    def _construir_encabezado(self):
+        layout = QHBoxLayout()
+        columna = QVBoxLayout()
+        columna.setSpacing(2)
+        titulo = QLabel("WZ Switch")
+        titulo.setObjectName("tituloApp")
+        subtitulo = QLabel("Tu ecualizador, simple")
+        subtitulo.setObjectName("subtitulo")
+        columna.addWidget(titulo)
+        columna.addWidget(subtitulo)
+        self._pastilla = PastillaEstado()
+        layout.addLayout(columna)
+        layout.addStretch(1)
+        layout.addWidget(self._pastilla, 0, Qt.AlignTop)
+        return layout
+
+    def _construir_tarjeta_salida(self):
+        tarjeta = QFrame()
+        tarjeta.setObjectName("tarjeta")
+        layout = QVBoxLayout(tarjeta)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        titulo = QLabel("Salida de audio (audífonos)")
+        titulo.setObjectName("seccionTitulo")
+        layout.addWidget(titulo)
+
+        fila = QHBoxLayout()
+        fila.setSpacing(10)
+        etiqueta = QLabel("¿Por dónde escuchás?")
+        etiqueta.setObjectName("etiquetaCampo")
+        self._combo_salidas = QComboBox()
+        self._combo_salidas.setObjectName("comboSalidas")
+        self._combo_salidas.setMinimumWidth(360)
+        self._combo_salidas.setToolTip("Salidas de audio activas")
+        self._combo_salidas.currentIndexChanged.connect(self._al_cambiar_salida)
+        self._btn_actualizar = QPushButton("Actualizar")
+        self._btn_actualizar.setObjectName("btnActualizar")
+        self._btn_actualizar.setToolTip("Volver a consultar las salidas de audio")
+        self._btn_actualizar.clicked.connect(self.refrescar)
+        fila.addWidget(etiqueta)
+        fila.addWidget(self._combo_salidas, 1)
+        fila.addWidget(self._btn_actualizar)
+        layout.addLayout(fila)
+
+        if self._demo:
+            nota_demo = QLabel("Demo: no cambia la salida de Windows.")
+            nota_demo.setObjectName("estadoSalida")
+            layout.addWidget(nota_demo)
+
+        fila_estado = QHBoxLayout()
+        self._lbl_estado_salida = QLabel()
+        self._lbl_estado_salida.setObjectName("estadoSalida")
+        self._lbl_estado_salida.setWordWrap(True)
+        fila_estado.addWidget(self._lbl_estado_salida, 1)
+        self._btn_instalar = QPushButton("Instalar y activar EQ")
+        self._btn_instalar.setProperty("primario", True)
+        self._btn_instalar.setObjectName("btnInstalar")
+        self._btn_instalar.setToolTip("Abre el asistente de configuración")
+        self._btn_instalar.clicked.connect(self._al_instalar)
+        self._btn_activar = QPushButton("Activar EQ aquí")
+        self._btn_activar.setProperty("primario", True)
+        self._btn_activar.setObjectName("btnActivar")
+        self._btn_activar.setToolTip("Abre el asistente en el paso de resumen")
+        self._btn_activar.clicked.connect(self._al_activar_aqui)
+        self._btn_selector = QPushButton("Abrir selector de dispositivos")
+        self._btn_selector.setProperty("enlace", True)
+        self._btn_selector.setObjectName("btnSelector")
+        self._btn_selector.setToolTip("Abre el selector de dispositivos de Equalizer APO")
+        self._btn_selector.clicked.connect(self._al_abrir_selector)
+        for boton in (self._btn_instalar, self._btn_activar, self._btn_selector):
+            boton.hide()
+            fila_estado.addWidget(boton)
+        layout.addLayout(fila_estado)
+        return tarjeta
+
+    def _construir_tarjeta_perfiles(self):
+        tarjeta = QFrame()
+        tarjeta.setObjectName("tarjeta")
+        layout = QVBoxLayout(tarjeta)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        fila = QHBoxLayout()
+        columna = QVBoxLayout()
+        columna.setSpacing(2)
+        titulo = QLabel("Perfiles de EQ")
+        titulo.setObjectName("seccionTitulo")
+        ayuda = QLabel("Elegí uno y se aplica al instante")
+        ayuda.setObjectName("seccionAyuda")
+        columna.addWidget(titulo)
+        columna.addWidget(ayuda)
+        fila.addLayout(columna)
+        fila.addStretch(1)
+        lbl_switch = QLabel("EQ encendido")
+        lbl_switch.setObjectName("etiquetaCampo")
+        self._switch = SwitchEQ()
+        self._switch.setObjectName("switchEQ")
+        self._switch.setToolTip("Apagalo para escuchar la diferencia")
+        self._switch.setAccessibleName("EQ encendido")
+        self._switch.toggled.connect(self._al_cambiar_eq)
+        fila.addWidget(lbl_switch)
+        fila.addWidget(self._switch, 0, Qt.AlignVCenter)
+        layout.addLayout(fila)
+
+        area = QScrollArea()
+        area.setFrameShape(QScrollArea.NoFrame)
+        area.setWidgetResizable(True)
+        contenedor = QWidget()
+        self._grilla = QGridLayout(contenedor)
+        self._grilla.setContentsMargins(0, 0, 0, 0)
+        self._grilla.setSpacing(10)
+        for indice_columna in range(3):
+            self._grilla.setColumnStretch(indice_columna, 1)
+        area.setWidget(contenedor)
+        layout.addWidget(area, 1)
+        return tarjeta
+
+    def _construir_fila_acciones(self):
+        layout = QHBoxLayout()
+        layout.setSpacing(10)
+        self._btn_importar = QPushButton("Importar…")
+        self._btn_editar = QPushButton("Editar")
+        self._btn_eliminar = QPushButton("Eliminar")
+        self._btn_deshacer = QPushButton("Deshacer")
+        self._btn_importar.setObjectName("btnImportar")
+        self._btn_editar.setObjectName("btnEditar")
+        self._btn_eliminar.setObjectName("btnEliminar")
+        self._btn_deshacer.setObjectName("btnDeshacer")
+        for boton in (self._btn_importar, self._btn_editar, self._btn_eliminar, self._btn_deshacer):
+            boton.setEnabled(False)
+            boton.setToolTip("Se habilita en el Paso 3")
+            layout.addWidget(boton)
+        layout.addStretch(1)
+        return layout
+
+    # -- acciones del Paso 3 (preparadas; el Paso 3 las conecta y habilita) --------
+
+    def _accion_importar(self):
+        """Importar un perfil AutoEq/APO (Paso 3)."""
+
+    def _accion_editar(self):
+        """Editar el perfil seleccionado/activo (Paso 3)."""
+
+    def _accion_eliminar(self):
+        """Eliminar el perfil seleccionado/activo (Paso 3)."""
+
+    def _accion_deshacer(self):
+        """Restaurar el `config.txt` anterior (Paso 3)."""
+
+    def _actualizar_habilitacion_acciones(self):
+        """Paso 3: habilita Editar/Eliminar según el perfil seleccionado
+        (Eliminar solo para importados) y Deshacer si hay respaldos."""
+
+    # -- refresco ------------------------------------------------------------------
+
+    def refrescar(self):
+        """Re-consulta estado, perfiles y salidas y actualiza toda la UI."""
+        self._combo_salidas.blockSignals(True)
+        try:
+            estado = servicio.obtener_estado(self._rutas)
+        except Exception:
+            estado = {}
+        self._ultimo_estado = estado
+
+        self._falta_config = False
+        try:
+            perfiles = servicio.listar_perfiles(self._rutas)
+        except Exception:
+            perfiles = []
+            self._falta_config = True
+        try:
+            salidas = servicio.listar_salidas(self._rutas)
+        except Exception:
+            salidas = []
+        try:
+            info_apo = servicio.obtener_info_apo()
+        except Exception:
+            info_apo = {"instalado": False, "install_dir": None, "version": None}
+
+        self._actualizar_pastilla(estado, info_apo, salidas)
+        self._actualizar_combo_salidas(estado, salidas)
+        self._actualizar_estado_salida(info_apo, salidas)
+        self._actualizar_tarjetas(perfiles, estado)
+
+        self._switch.blockSignals(True)
+        self._switch.setChecked(bool(estado.get("eq_encendido")))
+        self._switch.blockSignals(False)
+
+        self._combo_salidas.blockSignals(False)
+        self._mostrar_estado_general()
+        guia = estado.get("salida")
+        if guia is not None and guia not in self._nombres_salidas:
+            self.mostrar_estado(
+                "Tus audífonos no están conectados. Conectalos o elegí otra salida.",
+                "aviso",
+            )
+
+    def _actualizar_pastilla(self, estado, info_apo, salidas):
+        if not info_apo.get("instalado"):
+            self._pastilla.setText("Falta instalar Equalizer APO")
+            self._pastilla.set_tono("error")
+            return
+        version = info_apo.get("version") or ""
+        salida = self._salida_actual(salidas, estado)
+        if salida is not None and not salida.tiene_apo:
+            self._pastilla.setText("Falta activar el EQ")
+            self._pastilla.set_tono("aviso")
+            return
+        if version and not version.startswith("1.4"):
+            self._pastilla.setText("APO no es 1.4.x")
+            self._pastilla.set_tono("aviso")
+            return
+        if estado.get("eq_encendido"):
+            self._pastilla.setText("EQ activo")
+            self._pastilla.set_tono("ok")
+        else:
+            self._pastilla.setText("EQ apagado")
+            self._pastilla.set_tono("neutro")
+
+    def _salida_actual(self, salidas, estado):
+        guia = estado.get("salida")
+        if guia is None:
+            for salida in salidas:
+                if salida.es_predeterminada:
+                    return salida
+            return salidas[0] if salidas else None
+        for salida in salidas:
+            if salida.guid == guia:
+                return salida
+        return None
+
+    def _actualizar_combo_salidas(self, estado, salidas):
+        self._combo_salidas.clear()
+        self._nombres_salidas = {}
+        for salida in salidas:
+            texto = salida.nombre
+            if salida.es_predeterminada:
+                texto += " (Predeterminada)"
+            self._combo_salidas.addItem(texto, salida.guid)
+            indice = self._combo_salidas.count() - 1
+            self._combo_salidas.setItemData(indice, salida.nombre, Qt.ToolTipRole)
+            self._nombres_salidas[salida.guid] = salida.nombre
+        guia = estado.get("salida")
+        indice = self._combo_salidas.findData(guia) if guia is not None else -1
+        if indice < 0:
+            for i, salida in enumerate(salidas):
+                if salida.es_predeterminada:
+                    indice = i
+                    break
+        if indice < 0 and salidas:
+            indice = 0
+        if indice >= 0:
+            self._combo_salidas.setCurrentIndex(indice)
+        self._combo_salidas.setEnabled(bool(salidas))
+
+    def _actualizar_estado_salida(self, info_apo, salidas):
+        self._btn_instalar.hide()
+        self._btn_activar.hide()
+        self._btn_selector.hide()
+        guia = self._combo_salidas.currentData()
+        salida = None
+        for candidato in salidas:
+            if candidato.guid == guia:
+                salida = candidato
+                break
+        if not info_apo.get("instalado"):
+            self._lbl_estado_salida.setText(
+                "Equalizer APO todavía no está instalado. "
+                "WZ Switch puede instalarlo por vos."
+            )
+            self._btn_instalar.show()
+            return
+        if salida is not None and not salida.tiene_apo:
+            self._lbl_estado_salida.setText("El EQ no está activo en esta salida.")
+            self._btn_activar.show()
+            self._btn_selector.show()
+            return
+        if salida is not None:
+            self._lbl_estado_salida.setText("EQ activo en esta salida.")
+            return
+        self._lbl_estado_salida.setText(
+            "No se encontraron salidas de audio activas. "
+            "Revisá que los audífonos estén conectados."
+        )
+
+    def _actualizar_tarjetas(self, perfiles, estado):
+        for tarjeta in self._tarjetas.values():
+            self._grilla.removeWidget(tarjeta)
+            tarjeta.setParent(None)
+            tarjeta.deleteLater()
+        self._tarjetas = {}
+        activo = estado.get("perfil_activo")
+        for indice, perfil in enumerate(perfiles):
+            archivo = perfil.get("archivo", "")
+            tarjeta = TarjetaPerfil(
+                archivo,
+                perfil.get("nombre") or Path(archivo).stem,
+                perfil.get("categoria") or "",
+                perfil.get("descripcion") or "",
+            )
+            tarjeta.clicked.connect(self._al_clic_tarjeta)
+            tarjeta.set_activa(archivo == activo)
+            self._tarjetas[archivo] = tarjeta
+            self._grilla.addWidget(tarjeta, indice // 3, indice % 3)
+
+    # -- línea de estado -------------------------------------------------------------
+
+    def mostrar_estado(self, texto: str, tipo: str = "info") -> None:
+        """Muestra un mensaje en la línea de estado.
+
+        `ok` e `info` vuelven al estado general a los 4 s; `error` y `aviso`
+        quedan hasta la próxima acción.
+        """
+        self._timer_estado.stop()
+        self._estado_seq += 1
+        self._establecer_linea_estado(texto, tipo)
+        if tipo in ("ok", "info"):
+            self._seq_pendiente = self._estado_seq
+            self._timer_estado.start(_INTERVALO_ESTADO_MS)
+
+    def _al_vencer_estado(self):
+        if self._seq_pendiente == self._estado_seq:
+            self._mostrar_estado_general()
+
+    def _establecer_linea_estado(self, texto: str, tipo: str) -> None:
+        self._linea_estado.setText(texto)
+        if self._linea_estado.property("tipo") != tipo:
+            self._linea_estado.setProperty("tipo", tipo)
+            self._linea_estado.style().unpolish(self._linea_estado)
+            self._linea_estado.style().polish(self._linea_estado)
+
+    def _mostrar_estado_general(self):
+        estado = self._ultimo_estado or {}
+        if self._falta_config:
+            self._establecer_linea_estado("Falta configurar el EQ", "info")
+            return
+        partes = []
+        perfil = estado.get("perfil_activo")
+        if perfil:
+            partes.append(f"Perfil «{self._nombre_perfil(perfil)}» activo")
+        guia = estado.get("salida")
+        if guia and guia in self._nombres_salidas:
+            partes.append(f"Salida: {self._nombres_salidas[guia]}")
+        texto = " · ".join(partes) if partes else "Falta configurar el EQ"
+        self._establecer_linea_estado(texto, "info")
+
+    def _nombre_perfil(self, archivo):
+        if not archivo:
+            return ""
+        for tarjeta in self._tarjetas.values():
+            if tarjeta.archivo == archivo:
+                return tarjeta._lbl_nombre.text()
+        return Path(archivo).stem
+
+    def _nombre_salida_actual(self):
+        guia = (self._ultimo_estado or {}).get("salida")
+        return self._nombres_salidas.get(guia, "")
+
+    # -- acciones sobre perfiles ----------------------------------------------------
+
+    def _al_clic_tarjeta(self, archivo: str):
+        if self._operando or not archivo:
+            return
+        estado = self._ultimo_estado or {}
+        if estado.get("perfil_activo") == archivo and estado.get("eq_encendido"):
+            self.mostrar_estado(f"Ya está activo «{self._nombre_perfil(archivo)}».", "info")
+            return
+        self._operando = True
+        self._establecer_tarjetas_habilitadas(False)
+        try:
+            resultado = servicio.aplicar_perfil(self._rutas, archivo)
+            if resultado.codigo == "requiere_confirmacion":
+                if self._confirmar_reemplazo(resultado):
+                    resultado = servicio.aplicar_perfil(self._rutas, archivo, forzar=True)
+                else:
+                    self.refrescar()
+                    return
+            if resultado.ok:
+                self.refrescar()
+                nombre = self._nombre_perfil(archivo)
+                salida = self._nombre_salida_actual()
+                if salida:
+                    self.mostrar_estado(f"Perfil «{nombre}» aplicado · Salida: {salida}", "ok")
+                else:
+                    self.mostrar_estado(f"Perfil «{nombre}» aplicado.", "ok")
+            else:
+                self.refrescar()
+                self.mostrar_estado(
+                    resultado.mensaje or "No se pudo aplicar el perfil.", "error"
+                )
+        finally:
+            self._operando = False
+            self._establecer_tarjetas_habilitadas(True)
+
+    def _establecer_tarjetas_habilitadas(self, habilitadas: bool):
+        for tarjeta in self._tarjetas.values():
+            tarjeta.setEnabled(habilitadas)
+
+    def _confirmar_reemplazo(self, resultado) -> bool:
+        """Diálogo de modificación externa de `config.txt` (ESPECIFICACION 10)."""
+        cuadro = QMessageBox(self)
+        cuadro.setIcon(QMessageBox.Warning)
+        cuadro.setWindowTitle("Otro programa cambió config.txt")
+        cuadro.setText(resultado.mensaje)
+        cuadro.setStandardButtons(QMessageBox.NoButton)
+        boton_continuar = cuadro.addButton("Guardar copia y continuar", QMessageBox.AcceptRole)
+        cuadro.addButton("Cancelar", QMessageBox.RejectRole)
+        cuadro.setDefaultButton(cuadro.button(QMessageBox.RejectRole))
+        cuadro.exec()
+        return cuadro.clickedButton() == boton_continuar
+
+    def _al_cambiar_eq(self, encendido: bool):
+        if self._operando:
+            return
+        self._operando = True
+        self._switch.setEnabled(False)
+        try:
+            resultado = (
+                servicio.encender_eq(self._rutas)
+                if encendido
+                else servicio.apagar_eq(self._rutas)
+            )
+            if resultado.codigo == "requiere_confirmacion":
+                if self._confirmar_reemplazo(resultado):
+                    resultado = (
+                        servicio.encender_eq(self._rutas, forzar=True)
+                        if encendido
+                        else servicio.apagar_eq(self._rutas, forzar=True)
+                    )
+                else:
+                    self._switch.blockSignals(True)
+                    self._switch.setChecked(not encendido)
+                    self._switch.blockSignals(False)
+                    return
+            self.refrescar()
+            if resultado.ok:
+                nombre = self._nombre_perfil(self._ultimo_estado.get("perfil_activo"))
+                if encendido:
+                    self.mostrar_estado(f"EQ encendido · Perfil «{nombre}».", "ok")
+                else:
+                    self.mostrar_estado("EQ apagado · Perfil «Plano».", "ok")
+            else:
+                self.mostrar_estado(
+                    resultado.mensaje or "No se pudo cambiar el EQ.", "error"
+                )
+        finally:
+            self._operando = False
+            self._switch.setEnabled(True)
+
+    # -- salida de audio -------------------------------------------------------------
+
+    def _al_cambiar_salida(self, indice: int):
+        if indice < 0 or self._operando:
+            return
+        if self._demo:
+            self.refrescar()
+            self.mostrar_estado("Demo: no cambia la salida de Windows.", "aviso")
+            return
+        guid = self._combo_salidas.itemData(indice)
+        nombre = self._nombres_salidas.get(guid, "")
+        self._operando = True
+        self._combo_salidas.setEnabled(False)
+        try:
+            resultado = servicio.elegir_salida(self._rutas, guid)
+        finally:
+            self._combo_salidas.setEnabled(True)
+            self._operando = False
+        self.refrescar()  # revierte la selección si la operación falló
+        if resultado.ok:
+            self.mostrar_estado(f"Salida cambiada a {nombre}.", "ok")
+        else:
+            self.mostrar_estado(
+                resultado.mensaje or "No se pudo cambiar la salida.", "error"
+            )
+
+    def _al_abrir_selector(self):
+        info_apo = servicio.obtener_info_apo()
+        install_dir = info_apo.get("install_dir")
+        if not install_dir:
+            self.mostrar_estado(
+                "No se encontró la carpeta de instalación de Equalizer APO.", "error"
+            )
+            return
+        selector = Path(install_dir) / "DeviceSelector.exe"
+        if not selector.exists():
+            self.mostrar_estado(
+                "No se encontró el selector de dispositivos de Equalizer APO.", "error"
+            )
+            return
+        QProcess.startDetached(str(selector))
+
+    # -- asistente de configuración ----------------------------------------------------
+
+    def _al_instalar(self):
+        self._abrir_asistente(resumen=False)
+
+    def _al_activar_aqui(self):
+        self._abrir_asistente(resumen=True)
+
+    def _abrir_asistente(self, resumen: bool = False):
+        asistente = AsistenteConfiguracion(self._rutas, demo=self._demo, parent=self)
+        asistente.configuracion_solicitada.connect(self._al_solicitar_configuracion)
+        if resumen:
+            asistente.ir_a_resumen()
+        asistente.exec()
+
+    def _al_solicitar_configuracion(self, guid):
+        """El Paso 4 conectará esta señal al helper elevado; por ahora, aviso."""
+        asistente = self.sender()
+        if asistente is not None:
+            asistente.close()
+        QMessageBox.information(
+            self,
+            "Configuración",
+            "La instalación y activación automáticas se habilitan en el Paso 4. "
+            "Por ahora podés probar la app con: python -m wzswitch --demo",
+        )
+
+    def abrir_asistente_si_corresponde(self):
+        """Modo real: abre el asistente si falta APO, activación o primer uso."""
+        if self._demo:
+            return
+        try:
+            info_apo = servicio.obtener_info_apo()
+        except Exception:
+            info_apo = {"instalado": False}
+        estado = self._ultimo_estado or {}
+        falta = not info_apo.get("instalado") or not estado.get(
+            "primer_uso_completo", False
+        )
+        if not falta:
+            try:
+                salidas = servicio.listar_salidas(self._rutas)
+            except Exception:
+                salidas = []
+            guia = estado.get("salida")
+            salida = None
+            for candidato in salidas:
+                if guia is not None and candidato.guid == guia:
+                    salida = candidato
+                    break
+            if salida is None:
+                for candidato in salidas:
+                    if candidato.es_predeterminada:
+                        salida = candidato
+                        break
+            if salida is None and salidas:
+                salida = salidas[0]
+            if salida is not None and not salida.tiene_apo:
+                falta = True
+        if falta:
+            self._abrir_asistente(resumen=False)
+
+    # -- atajos globales -----------------------------------------------------------------
+
+    def _conectar_atajos(self):
+        if self._gestor_atajos is None:
+            return
+        self._gestor_atajos.activarEq.connect(self._atajo_activar)
+        self._gestor_atajos.alternarEq.connect(self._atajo_alternar)
+        self._gestor_atajos.siguientePerfil.connect(self._atajo_siguiente)
+
+    def _hay_dialogo_modal(self) -> bool:
+        return QApplication.activeModalWidget() is not None
+
+    def _escribe_en_campo(self) -> bool:
+        foco = QApplication.focusWidget()
+        return isinstance(foco, (QLineEdit, QTextEdit, QPlainTextEdit))
+
+    def _atajo_activar(self):
+        if self._hay_dialogo_modal() or self._escribe_en_campo() or self._operando:
+            return
+        estado = self._ultimo_estado or {}
+        if not estado.get("eq_encendido"):
+            self._al_cambiar_eq(True)
+            return
+        perfil = estado.get("perfil_activo")
+        if perfil and perfil != _PLANO and perfil in self._tarjetas:
+            self._al_clic_tarjeta(perfil)
+        else:
+            self._al_cambiar_eq(True)
+
+    def _atajo_alternar(self):
+        if self._hay_dialogo_modal() or self._operando:
+            return
+        estado = self._ultimo_estado or {}
+        self._al_cambiar_eq(not estado.get("eq_encendido"))
+
+    def _atajo_siguiente(self):
+        if self._hay_dialogo_modal() or self._escribe_en_campo() or self._operando:
+            return
+        resultado = servicio.siguiente_perfil(self._rutas)
+        if resultado.codigo == "requiere_confirmacion":
+            if self._confirmar_reemplazo(resultado):
+                resultado = servicio.siguiente_perfil(self._rutas, forzar=True)
+            else:
+                return
+        if resultado.ok:
+            self.refrescar()
+            archivo = (resultado.datos or {}).get("perfil") or self._ultimo_estado.get(
+                "perfil_activo"
+            )
+            self.mostrar_estado(f"Perfil «{self._nombre_perfil(archivo)}» aplicado.", "ok")
+        else:
+            self.refrescar()
+            self.mostrar_estado(
+                resultado.mensaje or "No se pudo cambiar de perfil.", "error"
+            )
+
+    def closeEvent(self, evento):
+        if self._gestor_atajos is not None:
+            self._gestor_atajos.detener()
+        super().closeEvent(evento)

@@ -24,6 +24,7 @@ from .perfiles import (
     parsear_archivo,
     sembrar_incluidos,
 )
+from .rutas import detectar_apo
 
 _PLANO = "Plano.txt"
 
@@ -65,6 +66,15 @@ def _tiene_filtros(rutas, archivo: str) -> bool:
 def obtener_estado(rutas, estado=None) -> dict:
     """Devuelve el estado actual como `dict`."""
     return _resolver_estado(rutas, estado)
+
+
+def obtener_info_apo() -> dict:
+    """Información de instalación de Equalizer APO (solo lectura del registro).
+
+    Devuelve `{"instalado", "install_dir", "config_dir", "version"}`. La UI la
+    usa para el estado general y las acciones de configuración; no escribe nada.
+    """
+    return detectar_apo()
 
 
 def listar_perfiles(rutas, estado=None) -> list:
