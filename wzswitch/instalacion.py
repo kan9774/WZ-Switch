@@ -351,6 +351,19 @@ def programar_reinicio() -> bool:
         return False
 
 
+def reiniciar_sistema() -> bool:
+    """Reinicia Windows (ESPECIFICACION 7.3); solo se llama después de que el
+    usuario elige «Reiniciar ahora» explícitamente. Punta de monkeypatch para
+    pruebas: nunca se ejecuta en la suite."""
+    try:
+        proc = subprocess.run(
+            ["shutdown", "/r", "/t", "0"], capture_output=True, timeout=30
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _ejecutar_powershell(script, timeout=30):
     """Ejecuta PowerShell con `-EncodedCommand`; punta de monkeypatch para pruebas."""
     import base64

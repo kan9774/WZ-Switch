@@ -263,6 +263,15 @@ def siguiente_perfil(rutas, forzar: bool = False, estado=None):
 # Configuración del equipo (Paso 4, ruta A)
 # ---------------------------------------------------------------------------
 
+def marcar_reinicio_pendiente(rutas, pendiente: bool = True):
+    """Guarda si falta un reinicio («Más tarde», ESPECIFICACION 7.3/8.3) para
+    que la app retome la comprobación cuando se abra a mano."""
+    estado = _resolver_estado(rutas, None)
+    estado["reinicio_pendiente"] = bool(pendiente)
+    guardar_estado(rutas, estado)
+    return estado["reinicio_pendiente"]
+
+
 def configurar_equipo(rutas, estado=None, procesos=None):
     """Configuración de primer uso (T6, ruta A — ESPECIFICACION 7.3/8.3).
 

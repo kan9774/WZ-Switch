@@ -11,6 +11,7 @@ ESTADO_DEFECTOS = {
     "hash_config": None,
     "primer_uso_completo": False,
     "version_apo_configurada": None,
+    "reinicio_pendiente": False,
 }
 
 

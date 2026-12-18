@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import servicio
+from .. import instalacion, servicio
 from . import dialogos
 from .asistente import AsistenteConfiguracion
 from .widgets import PastillaEstado, SwitchEQ, TarjetaPerfil
@@ -160,10 +160,12 @@ class Ventana(QMainWindow):
         self._btn_activar.setObjectName("btnActivar")
         self._btn_activar.setToolTip("Abre el asistente en el paso de resumen")
         self._btn_activar.clicked.connect(self._al_activar_aqui)
-        self._btn_selector = QPushButton("Abrir selector de dispositivos")
+        self._btn_selector = QPushButton("Marcar la salida en el selector")
         self._btn_selector.setProperty("enlace", True)
         self._btn_selector.setObjectName("btnSelector")
-        self._btn_selector.setToolTip("Abre el selector de dispositivos de Equalizer APO")
+        self._btn_selector.setToolTip(
+            "Abrí el selector oficial de Equalizer APO y marcá esta salida"
+        )
         self._btn_selector.clicked.connect(self._al_abrir_selector)
         for boton in (self._btn_instalar, self._btn_activar, self._btn_selector):
             boton.hide()
@@ -847,13 +849,15 @@ class Ventana(QMainWindow):
                 "No se encontró la carpeta de instalación de Equalizer APO.", "error"
             )
             return
-        selector = Path(install_dir) / "DeviceSelector.exe"
-        if not selector.exists():
+        # 7.3: el selector se abre con su carpeta de instalación como cwd.
+        if not instalacion.abrir_selector_official(install_dir):
             self.mostrar_estado(
                 "No se encontró el selector de dispositivos de Equalizer APO.", "error"
             )
             return
-        QProcess.startDetached(str(selector))
+        self.mostrar_estado(
+            "Selector de Equalizer APO abierto. Marcá la salida y cerralo.", "ok"
+        )
 
     # -- asistente de configuración ----------------------------------------------------
 
@@ -865,21 +869,16 @@ class Ventana(QMainWindow):
 
     def _abrir_asistente(self, resumen: bool = False):
         asistente = AsistenteConfiguracion(self._rutas, demo=self._demo, parent=self)
-        asistente.configuracion_solicitada.connect(self._al_solicitar_configuracion)
+        asistente.configuracion_completada.connect(self._al_configuracion_completada)
         if resumen:
             asistente.ir_a_resumen()
         asistente.exec()
 
-    def _al_solicitar_configuracion(self, guid):
-        """El Paso 4 conectará esta señal al helper elevado; por ahora, aviso."""
-        asistente = self.sender()
-        if asistente is not None:
-            asistente.close()
-        QMessageBox.information(
-            self,
-            "Configuración",
-            "La instalación y activación automáticas se habilitan en el Paso 4. "
-            "Por ahora podés probar la app con: python -m wzswitch --demo",
+    def _al_configuracion_completada(self):
+        """El asistente terminó la configuración de primer uso (8.3/7.3)."""
+        self.refrescar()
+        self.mostrar_estado(
+            "Equipo configurado. El perfil «Juego» quedó aplicado.", "ok"
         )
 
     def abrir_asistente_si_corresponde(self):
