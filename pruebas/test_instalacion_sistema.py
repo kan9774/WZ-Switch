@@ -219,6 +219,68 @@ def test_esperar_resultado_timeout(tmp_path):
     )
 
 
+# ------------------------------------------------- procesos y selector (M4)
+
+
+class _ProcPS:
+    def __init__(self, stdout="", returncode=0):
+        self.stdout = stdout
+        self.returncode = returncode
+
+
+def test_listar_procesos_parsea_nombre_y_ruta(monkeypatch):
+    salida = (
+        "Calculator.exe\t\r\n"
+        "Warzone.exe\tD:\\Juegos\\Call of Duty\\Warzone.exe\r\n"
+        "svchost.exe\t\r\n"
+    )
+    monkeypatch.setattr(
+        instalacion, "_ejecutar_powershell", lambda script, timeout=30: _ProcPS(salida)
+    )
+    procesos = instalacion.listar_procesos()
+    assert procesos == [
+        ("Calculator.exe", None),
+        ("Warzone.exe", "D:\\Juegos\\Call of Duty\\Warzone.exe"),
+        ("svchost.exe", None),
+    ]
+
+
+def test_listar_procesos_si_falla_da_vacio(monkeypatch):
+    def estallar(script, timeout=30):
+        raise subprocess.TimeoutExpired(script, timeout)
+
+    monkeypatch.setattr(instalacion, "_ejecutar_powershell", estallar)
+    assert instalacion.listar_procesos() == []
+
+
+def test_listar_procesos_code_no_cero_da_vacio(monkeypatch):
+    monkeypatch.setattr(
+        instalacion, "_ejecutar_powershell", lambda script, timeout=30: _ProcPS("", returncode=1)
+    )
+    assert instalacion.listar_procesos() == []
+
+
+def test_abrir_selector_official_usa_cwd_de_instalacion(tmp_path, monkeypatch):
+    install = tmp_path / "APO"
+    install.mkdir()
+    (install / "DeviceSelector.exe").write_bytes(b"\0")
+    vistos = {}
+
+    def fake_popen(cmd, cwd=None, **kwargs):
+        vistos.update(cmd=cmd, cwd=cwd)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    assert instalacion.abrir_selector_official(install) is True
+    assert vistos["cmd"] == [str(install / "DeviceSelector.exe")]
+    assert vistos["cwd"] == str(install)
+
+
+def test_abrir_selector_official_sin_ejecutable_o_sin_carpeta(tmp_path):
+    assert instalacion.abrir_selector_official(tmp_path) is False
+    assert instalacion.abrir_selector_official(None) is False
+
+
 # ------------------------------------------------------------- modo helper
 
 

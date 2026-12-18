@@ -351,6 +351,67 @@ def programar_reinicio() -> bool:
         return False
 
 
+def _ejecutar_powershell(script, timeout=30):
+    """Ejecuta PowerShell con `-EncodedCommand`; punta de monkeypatch para pruebas."""
+    import base64
+
+    codificado = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", codificado],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def listar_procesos() -> list:
+    """`[(nombre, ruta_o_None)]` de los procesos en ejecución, para la guardia M4.
+
+    Si algo falla devuelve lista vacía: sin poder enumerar procesos no se
+    bloquea la configuración (la guardia es best effort).
+    """
+    script = (
+        "Get-Process -ErrorAction SilentlyContinue | ForEach-Object { "
+        "$ruta = $null; try { $ruta = $_.Path } catch { }; "
+        "'{0}\t{1}' -f $_.Name, $ruta }"
+    )
+    try:
+        proc = _ejecutar_powershell(script)
+    except (subprocess.TimeoutExpired, OSError):
+        return []
+    if getattr(proc, "returncode", 1) != 0:
+        return []
+    procesos = []
+    for linea in (proc.stdout or "").splitlines():
+        partes = linea.split("\t")
+        nombre = partes[0].strip()
+        if not nombre:
+            continue
+        ruta = partes[1].strip() if len(partes) > 1 else ""
+        procesos.append((nombre, ruta or None))
+    return procesos
+
+
+def abrir_selector_official(install_dir) -> bool:
+    """Abre el Device Selector oficial con cwd = carpeta de instalación (7.3).
+
+    Si `/S` ya abrió su selector, se reutiliza esa ventana; si no, se lanza
+    `DeviceSelector.exe` desde la carpeta de instalación. La app nunca escribe
+    el registro del selector.
+    """
+    if not install_dir:
+        return False
+    carpeta = Path(install_dir)
+    selector = carpeta / "DeviceSelector.exe"
+    if not selector.is_file():
+        return False
+    try:
+        subprocess.Popen([str(selector)], cwd=str(carpeta))
+        return True
+    except OSError:
+        return False
+
+
 def _directorio_vendor() -> Path:
     """Carpeta `vendor/`: empaquetada cuando la app está congelada, del repo si no."""
     if getattr(sys, "frozen", False):

@@ -3,8 +3,8 @@
 Solo biblioteca estándar y la lógica de `wzswitch`; nunca importa PySide6.
 
 Comandos: `estado`, `perfiles listar|aplicar|importar|eliminar`, `deshacer`,
-`salidas listar|usar`. Flags globales `--config-dir`, `--data-dir`, `--json`,
-`--debug` (van antes del comando).
+`salidas listar|usar`, `configurar`. Flags globales `--config-dir`,
+`--data-dir`, `--json`, `--debug` (van antes del comando).
 
 Códigos de salida: ok→0, error→1, requiere_confirmacion→2, no_encontrado→3,
 validacion→4.
@@ -15,6 +15,7 @@ import json
 import sys
 from dataclasses import asdict
 
+from . import instalacion
 from . import servicio
 from .rutas import resolver_rutas
 
@@ -74,6 +75,15 @@ def _construir_parser() -> argparse.ArgumentParser:
     sub_salidas.add_parser("listar", help="Lista las salidas de audio activas.")
     p_usar = sub_salidas.add_parser("usar", help="Cambia la salida de audio predeterminada.")
     p_usar.add_argument("guid", help="GUID de la salida a usar.")
+
+    sub.add_parser(
+        "configurar",
+        help=(
+            "Configura el equipo (Paso 4): instala Equalizer APO en silencio, "
+            "concede permisos de escritura y abre el selector oficial. No "
+            "escribe FxProperties."
+        ),
+    )
 
     return parser
 
@@ -198,6 +208,26 @@ def _ejecutar_salidas(args, rutas) -> int:
     return 1
 
 
+def _ejecutar_configurar(args, rutas) -> int:
+    """Paso 4 (ESPECIFICACION 7.3/9): configuración en proceso normal.
+
+    Si falta APO, el helper elevado corre con un solo UAC; al terminar se abre
+    el selector oficial con cwd = carpeta de instalación para que el usuario
+    marque su salida. La app nunca escribe `FxProperties`.
+    """
+    resultado = servicio.configurar_equipo(rutas)
+    datos = resultado.datos or {}
+    if resultado.ok and datos.get("requiere_selector"):
+        abierto = instalacion.abrir_selector_official(datos.get("install_dir"))
+        datos["selector_abierto"] = abierto
+        if not abierto:
+            resultado.mensaje += (
+                " No se pudo abrir el selector; abrí el selector de dispositivos "
+                "de Equalizer APO y marcá tu salida."
+            )
+    return _imprimir_resultado(args, resultado)
+
+
 def _ejecutar(args) -> int:
     rutas = resolver_rutas(config_dir=args.config_dir, data_dir=args.data_dir)
 
@@ -209,6 +239,8 @@ def _ejecutar(args) -> int:
         return _ejecutar_perfiles(args, rutas)
     if args.comando == "salidas":
         return _ejecutar_salidas(args, rutas)
+    if args.comando == "configurar":
+        return _ejecutar_configurar(args, rutas)
     return 1
 
 

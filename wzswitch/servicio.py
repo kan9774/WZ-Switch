@@ -11,9 +11,12 @@ el asistente de primer uso del Paso 4); en pruebas con `--config-dir` temporal l
 siembra funciona y los incluidos aparecen.
 """
 
+import subprocess
 from pathlib import Path
 
 from . import config_apo, eliminar as eliminar_mod, importar as importar_mod
+from . import instalacion as instalacion_mod
+from . import registro_apo as registro_apo_mod
 from .catalogo import listar_perfiles as _listar_crudo
 from .dispositivos import listar_salidas as _listar_salidas_crudo
 from .dispositivos import aplicar_salida as _aplicar_salida
@@ -24,7 +27,7 @@ from .perfiles import (
     parsear_archivo,
     sembrar_incluidos,
 )
-from .rutas import detectar_apo
+from .rutas import detectar_apo, resolver_rutas
 
 _PLANO = "Plano.txt"
 
@@ -254,3 +257,111 @@ def siguiente_perfil(rutas, forzar: bool = False, estado=None):
         indice = -1
     siguiente = nombres[(indice + 1) % len(nombres)]
     return config_apo.aplicar_perfil_a_config(rutas, estado, siguiente, forzar=forzar)
+
+
+# ---------------------------------------------------------------------------
+# Configuración del equipo (Paso 4, ruta A)
+# ---------------------------------------------------------------------------
+
+def configurar_equipo(rutas, estado=None, procesos=None):
+    """Configuración de primer uso (T6, ruta A — ESPECIFICACION 7.3/8.3).
+
+    Proceso normal: guardia M4 (si COD/launcher está abierto, pedir cerrarlo)
+    → detección M3 (clave **y** archivos reales) → si falta, helper elevado
+    (instalación silenciosa + `icacls`, un solo UAC) → sembrar incluidos →
+    aplicar `Juego` → marcar `primer_uso_completo`. Nunca escribe
+    `FxProperties` ni activa endpoints: la salida la marca el usuario en el
+    selector oficial. Si la clave de registro quedó huérfana, solo avisa (M3):
+    nunca borra nada del registro.
+
+    `procesos` es inyectable para pruebas (pares `(nombre, ruta)`).
+    """
+    estado = _resolver_estado(rutas, estado)
+    if estado.get("primer_uso_completo"):
+        return resultado_ok("El equipo ya está configurado.", {"ya_configurado": True})
+
+    # M4: el juego o el launcher deben estar cerrados antes de instalar.
+    if procesos is None:
+        procesos = instalacion_mod.listar_procesos()
+    abiertos = instalacion_mod.juegos_abiertos(procesos)
+    if abiertos:
+        return resultado_error(
+            "Cerrá el juego antes de continuar: " + ", ".join(abiertos) + ".",
+            datos={"procesos": abiertos},
+        )
+
+    # M3: instalación real. Clave huérfana: solo aviso, nunca se borra.
+    info = registro_apo_mod.estado_instalacion()
+    if info.get("huerfana"):
+        return resultado_error(
+            info.get("mensaje")
+            or "La clave de registro de Equalizer APO quedó huérfana.",
+            datos={"huerfana": True},
+        )
+
+    aviso_limitado = ""
+    if not info.get("instalado"):
+        # Un solo UAC: el helper elevado instala y concede permisos de escritura.
+        # El usuario se obtiene con whoami ANTES de elevar (7.3).
+        try:
+            usuario = instalacion_mod.obtener_usuario()
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return resultado_error(f"No se pudo obtener el usuario de Windows: {error}")
+        if not usuario:
+            return resultado_error("No se pudo obtener el usuario de Windows.")
+
+        instalacion_mod.borrar_setup_resultado(rutas.data_dir)
+        lanzado, mensaje = instalacion_mod.lanzar_helper(usuario, rutas.data_dir)
+        if not lanzado:
+            return resultado_error(
+                mensaje or "No se pudo lanzar el asistente de configuración."
+            )
+        resultado_helper = instalacion_mod.esperar_resultado_helper(rutas.data_dir)
+        if resultado_helper is None:
+            return resultado_error(
+                "El asistente de configuración no respondió. Reintentá desde la app."
+            )
+        if not resultado_helper.get("ok"):
+            return resultado_error(
+                resultado_helper.get("mensaje") or "La configuración falló.",
+                datos={"paso": resultado_helper.get("paso")},
+            )
+        # APO recién instalado: volver a resolver rutas (la carpeta de
+        # configuración pudo aparecer con la instalación).
+        rutas = resolver_rutas(data_dir=rutas.data_dir)
+        info = registro_apo_mod.estado_instalacion()
+    elif info.get("version_soportada") is False:
+        # Modo limitado (ESPECIFICACION 2.1): se avisa, no se instala nada.
+        aviso_limitado = (info.get("mensaje") or "").strip() + " "
+
+    # Primer uso (7.3): el aplicado conserva el config.txt original en
+    # `backups\config_original.txt` y deja `Juego` activo.
+    if rutas.perfiles_dir is None:
+        return resultado_error("No hay carpeta de perfiles disponible.")
+    try:
+        sembrar_incluidos(rutas)
+    except (ValueError, PermissionError, OSError) as error:
+        return resultado_error(
+            f"No se pudieron crear los perfiles incluidos: {error}",
+            datos={"paso": "perfiles"},
+        )
+
+    aplicacion = config_apo.aplicar_perfil_a_config(rutas, estado, "Juego.txt")
+    if not aplicacion.ok:
+        return aplicacion  # incluye requiere_confirmacion (config modificado por fuera)
+
+    estado["primer_uso_completo"] = True
+    estado["version_apo_configurada"] = info.get("version")
+    guardar_estado(rutas, estado)
+
+    mensaje = aviso_limitado + "Equipo configurado. Marcá tu salida en el selector de Equalizer APO."
+    return resultado_ok(
+        mensaje,
+        {
+            "requiere_selector": True,
+            "install_dir": info.get("install_dir"),
+            "config_dir": info.get("config_dir") or str(rutas.config_dir),
+            "version": info.get("version"),
+            "juego_aplicado": True,
+        },
+    )
