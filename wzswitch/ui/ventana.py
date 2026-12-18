@@ -916,6 +916,52 @@ class Ventana(QMainWindow):
         if falta:
             self._abrir_asistente(resumen=False)
 
+    def comprobar_arranque(self):
+        """Chequeos al abrir la app (7.3/8.3).
+
+        Retoma un reinicio pendiente («Más tarde») comprobando que APO esté
+        activo en la salida guardada, y si no falta nada de eso abre el
+        asistente de primer uso cuando hace falta.
+        """
+        if self._demo:
+            return
+        if self._comprobar_reinicio_pendiente():
+            return
+        self.abrir_asistente_si_corresponde()
+
+    def _comprobar_reinicio_pendiente(self) -> bool:
+        """Atiende un reinicio pendiente; devuelve True si lo hizo.
+
+        Solo lectura: comprueba vía la fachada si APO quedó activo en la salida
+        guardada. Si ya está activo, limpia el aviso y lo muestra; si falta,
+        guía al usuario (7.3) y «Reiniciar ahora» programa el RunOnce antes de
+        reiniciar.
+        """
+        try:
+            info = servicio.comprobar_reinicio_pendiente(self._rutas)
+        except Exception:
+            return False
+        if not info.get("pendiente"):
+            return False
+        if info.get("activo"):
+            servicio.marcar_reinicio_pendiente(self._rutas, False)
+            salida = info.get("salida")
+            nombre = salida.nombre if salida is not None else "la salida elegida"
+            self.refrescar()
+            self.mostrar_estado(f"El EQ quedó activo en {nombre}.", "ok")
+            return True
+        respuesta = QMessageBox.question(
+            self,
+            "Reinicio pendiente",
+            "Falta reiniciar para que el EQ quede activo. ¿Reiniciás ahora?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if respuesta == QMessageBox.Yes:
+            instalacion.programar_reinicio()
+            instalacion.reiniciar_sistema()
+        return True
+
     # -- atajos globales -----------------------------------------------------------------
 
     def _conectar_atajos(self):

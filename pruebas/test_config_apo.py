@@ -215,3 +215,73 @@ def test_deshacer_aviso_externo_sin_forzar(rutas):
     resultado = config_apo.deshacer(rutas, cargar_estado(rutas))
     assert resultado.codigo == "requiere_confirmacion"
     assert resultado.datos["motivo"] == "config_modificado"
+
+
+# --- M2: escritura robusta de config.txt ---
+
+
+def test_escribir_atomico_reintenta_si_replace_falla(tmp_path, monkeypatch):
+    """Un `os.replace` bloqueado una vez no pierde la escritura (M2)."""
+    import os
+
+    ruta = tmp_path / "config.txt"
+    ruta.write_text("original\n", encoding="utf-8")
+    reales = os.replace
+    intentos = {"n": 0}
+
+    def replace_con_fallo(origen, destino, *a, **k):
+        intentos["n"] += 1
+        if intentos["n"] == 1:
+            raise PermissionError("audiosrv tiene el archivo abierto")
+        return reales(origen, destino, *a, **k)
+
+    monkeypatch.setattr(os, "replace", replace_con_fallo)
+    config_apo._escribir_atomico(ruta, "nuevo\n", espera=0)
+    assert intentos["n"] == 2
+    assert ruta.read_text(encoding="utf-8") == "nuevo\n"
+    assert not (tmp_path / "config.txt.tmp").exists()
+
+
+def test_escribir_atomico_fallback_en_su_lugar(tmp_path, monkeypatch):
+    """Si `os.replace` siempre falla, se escribe en el lugar sin truncar a medias."""
+    import os
+
+    ruta = tmp_path / "config.txt"
+    ruta.write_text("contenido anterior bastante mas largo\n", encoding="utf-8")
+
+    def replace_bloqueado(*a, **k):
+        raise PermissionError("bloqueado")
+
+    monkeypatch.setattr(os, "replace", replace_bloqueado)
+    config_apo._escribir_atomico(ruta, "corto\n", reintentos=2, espera=0)
+    assert ruta.read_text(encoding="utf-8") == "corto\n"
+    assert not (tmp_path / "config.txt.tmp").exists()
+
+
+def test_fallo_total_deja_config_y_estado_intactos(rutas, monkeypatch):
+    """M2: un fallo a mitad de escritura deja el config.txt anterior intacto."""
+    import builtins
+    import os
+
+    original_open = builtins.open
+
+    def open_con_fallo(ruta, modo="r", *a, **k):
+        if modo == "r+b":
+            raise PermissionError("bloqueado por audiosrv")
+        return original_open(ruta, modo, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", open_con_fallo)
+
+    def replace_bloqueado(*a, **k):
+        raise PermissionError("bloqueado por audiosrv")
+
+    monkeypatch.setattr(os, "replace", replace_bloqueado)
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, cargar_estado(rutas), "Juego.txt"
+    )
+    assert not resultado.ok
+    # El config.txt anterior queda intacto (nunca truncado) y el estado no cambia.
+    assert _leer_config(rutas) == "# config original\n"
+    estado = cargar_estado(rutas)
+    assert estado["perfil_activo"] is None
+    assert estado["hash_config"] is None

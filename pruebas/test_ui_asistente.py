@@ -297,3 +297,124 @@ def test_ventana_marcar_selector_abre_con_cwd(rutas_tmp, monkeypatch, app_qt, tm
         assert llamadas == [str(install)]
     finally:
         v.close()
+
+
+# -- arranque: reanudación de reinicio y asistente (7.3/8.3) ----------------
+
+
+def _patch_consultas_arranque(monkeypatch, salidas):
+    """Parchea las consultas que hacen `refrescar` y el arranque (nada real)."""
+    monkeypatch.setattr(servicio, "listar_salidas", lambda rutas: salidas)
+    monkeypatch.setattr(
+        servicio,
+        "obtener_info_apo",
+        lambda: {
+            "instalado": True,
+            "install_dir": None,
+            "config_dir": None,
+            "version": "1.4.2",
+        },
+    )
+
+
+def test_arranque_reinicio_pendiente_activo_limpia_estado(rutas_tmp, monkeypatch, app_qt):
+    from wzswitch.ui.ventana import Ventana
+
+    _patch_consultas_arranque(monkeypatch, [_salida(apo=True)])
+    servicio.marcar_reinicio_pendiente(rutas_tmp, True)
+    v = Ventana(rutas_tmp, demo=False, gestor_atajos=None)
+    try:
+        mensajes = []
+        monkeypatch.setattr(
+            v,
+            "mostrar_estado",
+            lambda texto, tipo="info": mensajes.append((texto, tipo)),
+        )
+        v.comprobar_arranque()
+        assert cargar_estado(rutas_tmp)["reinicio_pendiente"] is False
+        assert mensajes and "quedó activo" in mensajes[0][0]
+    finally:
+        v.close()
+
+
+def test_arranque_reinicio_pendiente_inactivo_pregunta(rutas_tmp, monkeypatch, app_qt):
+    from PySide6.QtWidgets import QMessageBox
+
+    from wzswitch.ui.ventana import Ventana
+
+    _patch_consultas_arranque(monkeypatch, [_salida(apo=False)])
+    servicio.marcar_reinicio_pendiente(rutas_tmp, True)
+    preguntas = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *a, **k: preguntas.append(a) or QMessageBox.No),
+    )
+    v = Ventana(rutas_tmp, demo=False, gestor_atajos=None)
+    try:
+        v.comprobar_arranque()
+        assert preguntas  # guía al usuario cuando falta reiniciar
+        # «Más tarde» -> queda pendiente para la próxima apertura.
+        assert cargar_estado(rutas_tmp)["reinicio_pendiente"] is True
+    finally:
+        v.close()
+
+
+def test_arranque_reiniciar_ahora_programa_runonce_y_reinicia(rutas_tmp, monkeypatch, app_qt):
+    from PySide6.QtWidgets import QMessageBox
+
+    from wzswitch.ui.ventana import Ventana
+
+    _patch_consultas_arranque(monkeypatch, [_salida(apo=False)])
+    servicio.marcar_reinicio_pendiente(rutas_tmp, True)
+    monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes)
+    )
+    programados = []
+    reinicios = []
+    monkeypatch.setattr(
+        instalacion, "programar_reinicio", lambda: programados.append(True)
+    )
+    monkeypatch.setattr(
+        instalacion, "reiniciar_sistema", lambda: reinicios.append(True) or True
+    )
+    v = Ventana(rutas_tmp, demo=False, gestor_atajos=None)
+    try:
+        v.comprobar_arranque()
+        assert programados == [True]
+        assert reinicios == [True]
+    finally:
+        v.close()
+
+
+def test_arranque_abre_asistente_si_falta_primer_uso(rutas_tmp, monkeypatch, app_qt):
+    from wzswitch.ui import ventana as mod_ventana
+    from wzswitch.ui.ventana import Ventana
+
+    _patch_consultas_arranque(monkeypatch, [_salida(apo=True)])
+    # `primer_uso_completo` es False por defecto -> debe abrir el asistente (8.3).
+    construidos = []
+
+    class _SenalFalsa:
+        def connect(self, fn):
+            pass
+
+    class _AsistenteFalso:
+        configuracion_completada = _SenalFalsa()
+
+        def __init__(self, rutas, demo=False, parent=None):
+            construidos.append(self)
+
+        def ir_a_resumen(self):
+            pass
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr(mod_ventana, "AsistenteConfiguracion", _AsistenteFalso)
+    v = Ventana(rutas_tmp, demo=False, gestor_atajos=None)
+    try:
+        v.comprobar_arranque()
+        assert construidos  # asistente modal de primer uso
+    finally:
+        v.close()

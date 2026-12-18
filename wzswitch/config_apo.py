@@ -8,6 +8,7 @@ atómica solo cuando la operación tuvo éxito.
 
 import os
 import re
+import time
 from pathlib import Path
 
 from .estado import guardar_estado
@@ -36,27 +37,77 @@ def _hash_config(rutas) -> str | None:
         return None
 
 
-def _escribir_atomico(ruta, texto: str) -> None:
+def _escribir_bytes_con_reintentos(ruta, datos: bytes, reintentos: int = 3, espera: float = 0.1) -> None:
+    """Escribe `datos` de forma atómica con recuperaciones M2.
+
+    En Windows `audiosrv`/APO pueden mantener `config.txt` abierto y hacer que
+    `os.replace` falle momentáneamente: se reintenta la escritura atómica antes
+    de caer en una escritura en el lugar de los mismos bytes exactos. Ningún
+    camino deja el archivo anterior truncado a medias: `os.replace` nunca
+    modifica parcialmente el destino y el plan B trunca recién después de
+    escribir completo.
+    """
+    ruta = Path(ruta)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    temporal = ruta.parent / (ruta.name + ".tmp")
+    temporal.write_bytes(datos)
+    for _ in range(reintentos):
+        try:
+            os.replace(temporal, ruta)
+            return
+        except PermissionError:
+            time.sleep(espera)
+    try:
+        temporal.unlink()
+    except OSError:
+        pass
+    with open(ruta, "r+b") as archivo:
+        archivo.write(datos)
+        archivo.flush()
+        os.fsync(archivo.fileno())
+        archivo.truncate()
+
+
+def _escribir_atomico(ruta, texto: str, reintentos: int = 3, espera: float = 0.1) -> None:
     """Escribe texto UTF-8 (sin BOM, saltos LF) de forma atómica.
 
     Se escriben bytes exactos para que el contenido del archivo coincida con el
     hash que se guarda en el estado (en Windows `write_text` convertiría los
     `\n` en `\r\n` y descuadraría la verificación de cambios externos).
     """
-    ruta = Path(ruta)
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    temporal = ruta.parent / (ruta.name + ".tmp")
-    temporal.write_bytes(texto.encode("utf-8"))
-    os.replace(temporal, ruta)
+    _escribir_bytes_con_reintentos(
+        Path(ruta), texto.encode("utf-8"), reintentos, espera
+    )
 
 
-def _escribir_bytes_atomico(ruta, datos: bytes) -> None:
+def _escribir_bytes_atomico(ruta, datos: bytes, reintentos: int = 3, espera: float = 0.1) -> None:
     """Escribe bytes de forma atómica."""
-    ruta = Path(ruta)
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    temporal = ruta.parent / (ruta.name + ".tmp")
-    temporal.write_bytes(datos)
-    os.replace(temporal, ruta)
+    _escribir_bytes_con_reintentos(Path(ruta), datos, reintentos, espera)
+
+
+def config_valido(rutas) -> bool:
+    """Chequeo básico de M6 (ESPECIFICACION 7.3): `config.txt` existe, se lee
+    y sus `Include:` apuntan a archivos que existen. Solo lectura."""
+    ruta = Path(rutas.config_txt) if rutas.config_txt else None
+    if ruta is None or not ruta.is_file():
+        return False
+    base = Path(rutas.config_dir) if rutas.config_dir else ruta.parent
+    try:
+        texto = ruta.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for linea in texto.splitlines():
+        linea = linea.strip()
+        if not linea or linea.startswith("#"):
+            continue
+        if linea.lower().startswith("include:"):
+            destino = linea.split(":", 1)[1].strip().strip('"')
+            if not destino:
+                return False
+            incluida = base / destino.replace("/", "\\")
+            if not incluida.is_file():
+                return False
+    return True
 
 
 def _respaldos_fechados(rutas) -> list:

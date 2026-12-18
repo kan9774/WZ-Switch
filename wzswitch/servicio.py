@@ -374,3 +374,64 @@ def configurar_equipo(rutas, estado=None, procesos=None):
             "juego_aplicado": True,
         },
     )
+
+
+def comprobar_reinicio_pendiente(rutas, salidas=None):
+    """Retoma la comprobación al abrir la app con un reinicio pendiente (7.3).
+
+    Solo lectura: si `reinicio_pendiente` está marcado, verifica si APO quedó
+    activo en la salida guardada. Devuelve `{"pendiente": False}` si no hace
+    falta; si falta, incluye además `"salida"` (objeto `Salida` o `None`) y
+    `"activo"` (bool). `salidas` es inyectable para pruebas.
+    """
+    estado = _resolver_estado(rutas, None)
+    if not estado.get("reinicio_pendiente"):
+        return {"pendiente": False}
+    if salidas is None:
+        salidas = listar_salidas(rutas)
+    guia = estado.get("salida")
+    salida = None
+    for candidato in salidas:
+        if guia is not None and candidato.guid == guia:
+            salida = candidato
+            break
+    if salida is None and salidas:
+        # La salida guardada ya no existe: se usa la predeterminada como referencia.
+        salida = next((s for s in salidas if s.es_predeterminada), salidas[0])
+    return {
+        "pendiente": True,
+        "salida": salida,
+        "activo": salida is not None and salida.tiene_apo,
+    }
+
+
+def comprobacion_basica(rutas, salidas=None):
+    """Chequeo básico de M6 (ESPECIFICACION 7.3; el diagnóstico completo es M6).
+
+    Solo lectura: APO instalado, activo en la salida elegida y `config.txt`
+    válido. `salidas` es inyectable para pruebas; si no se pasa, se enumeran.
+    Devuelve un `dict` con `instalado`, `version`, `salida`, `activo` y
+    `config_valido`.
+    """
+    info = obtener_info_apo()
+    estado = _resolver_estado(rutas, None)
+    guia = estado.get("salida")
+    if salidas is None:
+        try:
+            salidas = listar_salidas(rutas)
+        except Exception:
+            salidas = []
+    salida = None
+    for candidato in salidas:
+        if guia is not None and candidato.guid == guia:
+            salida = candidato
+            break
+    if salida is None and salidas:
+        salida = next((s for s in salidas if s.es_predeterminada), salidas[0])
+    return {
+        "instalado": bool(info.get("instalado")),
+        "version": info.get("version"),
+        "salida": salida.nombre if salida is not None else None,
+        "activo": salida is not None and salida.tiene_apo,
+        "config_valido": config_apo.config_valido(rutas),
+    }

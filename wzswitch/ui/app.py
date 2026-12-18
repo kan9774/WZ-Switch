@@ -133,6 +133,9 @@ def lanzar(demo: bool = False, config_dir=None, data_dir=None) -> int:
     if app.windowIcon() is not None and not app.windowIcon().isNull():
         ventana.setWindowIcon(app.windowIcon())
     ventana.show()
+    # 7.3/8.3: al abrir la app (por RunOnce o a mano) se retoma un reinicio
+    # pendiente y se abre el asistente si falta la configuración de primer uso.
+    ventana.comprobar_arranque()
 
     if not demo:
         servidor = _iniciar_servidor_instancia(ventana)
