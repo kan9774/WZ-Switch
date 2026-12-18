@@ -3,9 +3,14 @@
 > Fuente de verdad del proyecto. Si un prompt de `PROMPTS\` contradice este archivo, gana este archivo.
 > Fecha: 16 dic 2026. Raíz del proyecto: `D:\WZ Audio Gral`.
 >
-> Nota (17 dic 2026): la sección 14 define **T9 (overlay manual de selección de
+> Nota (17 dic 2026): la sección 14 define **T11 (overlay manual de selección de
 > perfil)**, fase futura pedida por el usuario. No se implementa hasta después de
 > T8 y con pedido explícito; no cambia el alcance de T5–T8.
+>
+> Nota (17 dic 2026): la sección 15 define **M9 (volumen extra, 0 a +6 dB)** y
+> ajusta 5.1–5.4, 8.2 y 9. Se planifica en el mismo bloque de trabajo que M1
+> (después de T6), porque ambas cambian la generación de `config.txt`; no cambia
+> el orden del resto.
 
 ## 0. Resumen y decisiones cerradas
 
@@ -36,13 +41,13 @@ Decisiones cerradas:
    programa modificó `config.txt`.
 9. **Interfaz en español claro**, una sola ventana principal, tema oscuro, acento
    rojo anaranjado, sin jerga de audio. La única ventana adicional permitida es el
-   overlay opcional de T9 (sección 14), cuando el usuario lo activa.
+   overlay opcional de T11 (sección 14), cuando el usuario lo activa.
 10. **Atajos globales:** `Ctrl+Alt+A` (activar/aplicar EQ), `Ctrl+Alt+B`
     (encender/apagar EQ para comparar), `Ctrl+Alt+N` (siguiente perfil).
 11. **Fuera de alcance v1:** Sonar, edición de curvas, audio 3D/espacial,
     micrófono, chat de voz, banda/icono de tarea, autoactualización, nube,
     base de datos de modelos de audífonos, firma digital del .exe. El overlay
-    opcional de T9 (sección 14) no habilita bandeja ni auto-switch.
+    opcional de T11 (sección 14) no habilita bandeja ni auto-switch.
 
 ## 1. Stack y estructura
 
@@ -363,9 +368,16 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
 
 ### 5.1 Escritura de `config.txt`
 
-- Al aplicar el perfil `X.txt`: `config.txt` contiene **una sola línea**:
-  `Include: wzswitch\X.txt` + salto de línea `\n`. UTF-8 sin BOM. Nada más
-  (ni comentarios).
+- Al aplicar el perfil `X.txt`: `config.txt` contiene, en este orden y con
+  salto de línea `\n` (UTF-8 sin BOM), nada más (ni comentarios):
+  1. `Preamp: +X.X dB` — **solo si** `estado.volumen_extra_db > 0` (M9, sección
+     15). Un decimal siempre con signo `+` (ej. `Preamp: +3.5 dB`). Con M1
+     implementado, el orden completo es `Device:`, `Preamp:`, `Include:`.
+  2. `Include: wzswitch\X.txt`
+
+  Con `volumen_extra_db == 0` no hay línea `Preamp:` y el contenido queda como
+  siempre: una sola línea `Include:`. Los archivos de perfil **nunca** se
+  modifican: el volumen extra vive solo en `config.txt` y `estado.json`.
 - Antes de escribir:
   1. Validar que `X.txt` es un nombre simple (sin `\`, `/`, `..`), existe en
      `perfiles_dir`, es `.txt` y tiene al menos un filtro activo válido
@@ -384,9 +396,10 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
      bytes actuales de `config.txt`. Si ya hay 50 respaldos con fecha, borrar
      el más viejo. No tocar `config_original.txt` ni `backups\usados\`.
   5. Escribir `config.txt` (temporal en la misma carpeta + `os.replace`).
-- **Sin cambio (no-op)**: si la línea a escribir (`Include: wzswitch\X.txt`) ya
-  es exactamente el contenido actual de `config.txt` (el perfil ya está
-  aplicado), **no se reescribe, no se crea respaldo con fecha ni aviso de
+- **Sin cambio (no-op)**: si el contenido exacto a escribir (las líneas de
+  arriba, con o sin la línea `Preamp:` de M9) ya es exactamente el contenido
+  actual de `config.txt` (el perfil ya está aplicado y el volumen extra no
+  cambió), **no se reescribe, no se crea respaldo con fecha ni aviso de
   modificación externa**: se actualiza `estado.json` igual y se devuelve `ok`
   con mensaje «El perfil «X» ya está aplicado». Esta comprobación va antes que
   el aviso externo y que los respaldos.
@@ -407,6 +420,7 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
   "perfil_activo": "Juego.txt",
   "ultimo_perfil": "Juego.txt",
   "eq_encendido": true,
+  "volumen_extra_db": 0.0,
   "salida": {"guid": "{311b1dea-3c4b-478d-98ff-0d9e6ac03184}", "nombre": "Auriculares (Arctis Nova 7P)"},
   "hash_config": "…sha256 hex…",
   "primer_uso_completo": true,
@@ -418,6 +432,10 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
   WZ Switch (Deshacer).
 - `ultimo_perfil` es el último perfil con EQ (no Plano) para el interruptor
   encender/apagar.
+- `volumen_extra_db` (M9, sección 15): volumen extra **global** en dB, de 0 a
+  +6 en pasos de 0,5; por defecto `0`. No es por perfil: aplica al perfil activo
+  y a Plano por igual. Si la clave falta o es inválida en un `estado.json` viejo,
+  se usa `0` (no se marca el estado como corrupto).
 
 ### 5.3 Deshacer
 
@@ -425,7 +443,8 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
   que sea restaurable, lo usa para restaurar `config.txt` y lo mueve a
   `backups\usados\`.
 - **Include huérfano**: si el respaldo más reciente contiene
-  `Include: wzswitch\<X>.txt` y `X.txt` ya no existe en `perfiles_dir` (perfil
+  `Include: wzswitch\<X>.txt` (con o sin una línea `Preamp:` delante, M9) y
+  `X.txt` ya no existe en `perfiles_dir` (perfil
   eliminado), **no se restaura**: ese respaldo se mueve a `backups\usados\` y se
   continua con el siguiente más viejo. Si todos son huérfanos (o no hay
   ninguno): "No hay cambios para deshacer."
@@ -434,11 +453,23 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
 - Antes de restaurar aplica el mismo **aviso de modificación externa** de 5.1;
   con `forzar=True` restaura igual.
 - Actualiza `hash_config` con los bytes restaurados y deduce el estado:
-  si el `config.txt` restaurado contiene exactamente `Include: wzswitch\<X>.txt`
-  y `X.txt` existe en `perfiles_dir`, entonces `perfil_activo = X`,
+  si el `config.txt` restaurado contiene `Include: wzswitch\<X>.txt` (con o
+  sin una línea `Preamp:` delante; si la hay, tiene que estar en el rango de la
+  app, ver abajo) y `X.txt` existe en `perfiles_dir`, entonces
+  `perfil_activo = X`,
   `eq_encendido = (X != "Plano.txt")`, y si `X != "Plano.txt"` actualizar
   `ultimo_perfil = X`. Si no coincide, `perfil_activo = null` y
   `eq_encendido = false` (la UI muestra "Configuración anterior restaurada").
+- **Volumen extra (M9)**: Deshacer reconoce `config.txt` con y sin la línea
+  `Preamp:` y **también restaura la perilla** solo en el rango que la app
+  escribe: `volumen_extra_db` pasa al valor del `Preamp:` del respaldo
+  restaurado **si está entre +0,5 y +6 en pasos de 0,5**, o a `0` si el
+  respaldo no tiene línea `Preamp:`.
+- **Preamp externo (M9)**: si el respaldo trae un `Preamp:` fuera de +0,5 a +6
+  o que no sea múltiplo de 0,5, se considera externo: el `config.txt` se
+  restaura tal cual, la perilla queda en `0` (no conserva el valor anterior),
+  `perfil_activo = null` y `eq_encendido = false`; la app muestra
+  "Configuración anterior restaurada".
 - Si no hay respaldos con fecha: "No hay cambios para deshacer."
 - `config_original.txt` no se consume ni se borra.
 
@@ -447,7 +478,10 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
 - Encender EQ: aplica `ultimo_perfil` (si no existe o es Plano, usa el primer
   perfil incluido con filtros disponible: Juego) y pone `eq_encendido=true`.
 - Apagar EQ: aplica `Plano.txt` (con respaldo y aviso externo como cualquier
-  cambio) y deja `eq_encendido=false`; recuerda `ultimo_perfil`.
+  cambio) y deja `eq_encendido=false`; recuerda `ultimo_perfil`. El `Plano` se
+  aplica **con el mismo `volumen_extra_db`** (M9, sección 15): si hay volumen
+  extra, el `config.txt` lleva `Preamp:` + `Include: wzswitch\Plano.txt`, para
+  comparar parejo con el EQ encendido.
 - `Ctrl+Alt+A`: si el EQ está apagado, lo enciende; si está encendido, vuelve a
   aplicar el perfil activo (útil para forzar la recarga).
 - `Ctrl+Alt+N`: aplica el siguiente perfil de la lista **entre los perfiles con
@@ -594,7 +628,7 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
   error `#ff5f5f`. Tipografía `Segoe UI`. Sin aspecto de programa "de
   ingeniero": tarjetas grandes, clic en toda la tarjeta, textos claros.
 - Una sola ventana principal; sin pestañas ni barra lateral (a diferencia de
-  WZ Audio). El overlay opcional de T9 (sección 14) es una ventana flotante
+  WZ Audio). El overlay opcional de T11 (sección 14) es una ventana flotante
   adicional, no una segunda ventana principal.
 - Instancia única: si ya hay una abierta, la segunda ejecución la trae al
   frente y se cierra (mutex/`QLocalServer`).
@@ -626,6 +660,15 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
    - Interruptor "EQ encendido" (switch grande y claro) cerca del título de
      perfiles, con texto de ayuda "Apagalo para escuchar la diferencia".
      Encendido = perfil activo; apagado = Plano (ver 5.4).
+   - **Volumen extra (M9, sección 15):** control cerca del interruptor
+     "EQ encendido". Perilla que se mueve arrastrando en vertical, con las
+     flechas del teclado y con botones "−" / "+", más botón "Volver a 0".
+     Rango 0 a +6 dB en pasos de 0,5; muestra el valor en dB y tiene nombre
+     accesible ("Volumen extra"). Color y aviso según el valor: en 0, color del
+     acento; de 0,5 a 3, ámbar con "Puede distorsionar en los sonidos más
+     fuertes"; más de 3, rojo con "Riesgo alto de distorsión. Si cruje, bajalo".
+     Se escribe al soltar la perilla o, con teclado/botones, tras una pausa
+     corta; nunca durante el arrastre (ver 15.1).
 4. **Fila de acciones**:
    - `Importar…` (abre selector de archivo `.txt`; también se acepta arrastrar
      y soltar un `.txt` sobre la ventana).
@@ -692,6 +735,7 @@ python -m wzswitch.cli perfiles importar <ruta> [--modelo "<texto>"]
     [--preamp aceptar|mantener] [--aplicar] [--json]
 python -m wzswitch.cli perfiles eliminar <archivo> [--forzar] [--json]
 python -m wzswitch.cli deshacer [--forzar] [--json]
+python -m wzswitch.cli volumen <dB> [--json]           (M9: volumen extra global, 0..+6, pasos de 0,5)
 python -m wzswitch.cli salidas listar [--json]
 python -m wzswitch.cli salidas usar <guid> [--json]      (manual, cambia la salida real)
 python -m wzswitch.cli configurar --guid <guid> [--json]  (Paso 4; requiere admin)
@@ -699,8 +743,13 @@ python -m wzswitch.cli configurar --guid <guid> [--json]  (Paso 4; requiere admi
 
 Globales: `--config-dir <ruta>` y `--data-dir <ruta>` (para pruebas; si se
 omiten se usan las rutas reales). `estado` muestra: APO detectado (ruta,
-versión), config dir, perfiles dir, perfil activo, EQ encendido, respaldos
-disponibles, salida configurada y salidas activas detectadas.
+versión), config dir, perfiles dir, perfil activo, EQ encendido, volumen extra
+actual, respaldos disponibles, salida configurada y salidas activas detectadas.
+
+`volumen <dB>` (M9, sección 15): fija el volumen extra global y lo aplica por el
+flujo normal de 5.1 (respaldo, aviso externo, no-op si no cambia). Un valor
+fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
+`config.txt` ni `estado.json`.
 
 ## 10. Manejo de errores (textos claros, sin jerga)
 
@@ -759,8 +808,10 @@ disponibles, salida configurada y salidas activas detectadas.
    la salida elegida, deja permisos y aplica Juego. El usuario escucha el
    cambio al encender/apagar el EQ.
 3. Sin administrador después del primer uso (salvo activar una salida nueva).
-4. Elegir una tarjeta aplica el perfil al instante; `config.txt` queda con una
-   sola línea `Include: wzswitch\<archivo>.txt`.
+4. Elegir una tarjeta aplica el perfil al instante; `config.txt` lleva el
+   `Include: wzswitch\<archivo>.txt` del perfil, precedido **solo** por
+   `Preamp:` cuando hay volumen extra (M9) y por `Device:` cuando exista M1
+   (orden completo: `Device:`, `Preamp:`, `Include:`).
 5. Importar un AutoEq/APO válido no pisa ni borra perfiles; propone preamp
    cuando falta o es insuficiente; el importado se puede eliminar con
    confirmación y queda en papelera; los incluidos no.
@@ -772,7 +823,7 @@ disponibles, salida configurada y salidas activas detectadas.
 
 ---
 
-## 14. T9 — Overlay manual para elegir perfil (fase futura, después de T8)
+## 14. T11 — Overlay manual para elegir perfil (fase futura, después de T8)
 
 > Pedido explícito del usuario (17 dic 2026). Es la única excepción a “una sola
 > ventana” (0.9 y 8.1). No se implementa hasta después de T8 y con pedido
@@ -804,7 +855,7 @@ disponibles, salida configurada y salidas activas detectadas.
 - Ventana sin bordes (`FramelessWindowHint`), semitransparente
   (`WA_TranslucentBackground`), always-on-top, sin entrada en la barra de
   tareas (`Tool`), tema oscuro con acento `#ff5a36`, esquinas redondeadas y
-  texto legible. Opacidad de fondo approx. 85–90 % (puede ser fija en T9).
+  texto legible. Opacidad de fondo approx. 85–90 % (puede ser fija en T11).
 - No debe robar el foco al juego/navegador al mostrarse ni al hacer clic:
   usar `WS_EX_NOACTIVATE` / `WindowDoesNotAcceptFocus` (verificar que los
   botones y el arrastre sigan respondiendo).
@@ -843,5 +894,90 @@ disponibles, salida configurada y salidas activas detectadas.
   overlay”, moverlo, cambiar el perfil desde el overlay y verificar que
   `config.txt` cambió por el flujo normal; desmarcar el check lo oculta;
   reiniciar la app y verificar que recuerda visibilidad y posición.
-- `pytest` en verde. T9 queda fuera de la aceptación v1 (13); se prueba aparte
+- `pytest` en verde. T11 queda fuera de la aceptación v1 (13); se prueba aparte
   cuando se implemente.
+
+---
+
+## 15. M9 — Volumen extra (0 a +6 dB)
+
+> Pedido explícito del usuario (17 dic 2026); solo planificación, todavía no se
+> programa. Se implementa **en el mismo bloque de trabajo que M1** (después de
+> T6), porque ambas cambian la generación de `config.txt`; **no cambia el orden
+> del resto** de las mejoras. Ajusta 5.1–5.4, 8.2 y 9.
+
+### 15.1 Comportamiento
+
+- Perilla **global** (no por perfil): de **0 a +6 dB** en pasos de **0,5**
+  (13 posiciones), por defecto **0**. Se guarda en `estado.json` como
+  `volumen_extra_db` (5.2). **Los archivos de perfil no se modifican nunca**:
+  el ajuste vive solo en `config.txt` y `estado.json`.
+- Generación de `config.txt` (5.1): con valor **> 0**, la línea
+  `Preamp: +X.X dB` va **antes del `Include:`**; con M1 implementado el orden
+  completo es `Device:`, `Preamp:`, `Include:`. Con valor **0**, solo el
+  `Include:`.
+- Se aplica **también con el EQ apagado (Plano)** (5.4): al apagar el EQ el
+  `Preamp:` se mantiene, para comparar parejo entre perfiles.
+- **Escritura diferida:** se escribe al **soltar la perilla**; con teclado o
+  botones "−"/"+", tras una **pausa corta** sin más cambios. **Nunca durante
+  el arrastre**, para no llenar los respaldos con fecha (máximo 50, 2.2).
+- **Mismo flujo que aplicar un perfil** (5.1): respaldo con fecha, aviso de
+  modificación externa, `hash_config` actualizado y **no-op** si el contenido
+  resultante es igual al actual (mismo perfil y mismo volumen → no se reescribe
+  ni se genera respaldo).
+- **Deshacer** (5.3): reconoce `config.txt` con y sin la línea `Preamp:` y
+  restaura también el valor de la perilla (`volumen_extra_db`) **solo si** el
+  `Preamp:` del respaldo está entre +0,5 y +6 en pasos de 0,5 (sin línea
+  `Preamp:` → 0). Un `Preamp:` externo restaura el archivo tal cual, deja la
+  perilla en 0, `perfil_activo = null`, `eq_encendido = false` y la app muestra
+  "Configuración anterior restaurada".
+
+### 15.2 Interfaz (8.2)
+
+- Cerca del interruptor "EQ encendido".
+- Interacción: arrastre **vertical**, flechas del teclado, botones "−" / "+" y
+  botón **«Volver a 0»**. Valor visible en dB y nombre accesible
+  ("Volumen extra").
+- Color y aviso según el valor:
+
+  | Valor | Color | Aviso |
+  |---|---|---|
+  | 0 | acento | — |
+  | 0,5 a 3 | ámbar | "Puede distorsionar en los sonidos más fuertes" |
+  | más de 3 | rojo | "Riesgo alto de distorsión. Si cruje, bajalo" |
+
+### 15.3 CLI
+
+- `python -m wzswitch.cli volumen <dB> [--json]` (sección 9): fija el volumen
+  extra global y lo aplica por el flujo normal de 5.1. Fuera de 0..+6 o que no
+  sea múltiplo de 0,5 → código de salida `4` sin tocar nada.
+
+### 15.4 Pruebas previstas
+
+Todas con **carpetas simuladas** (`--config-dir` / `--data-dir` o
+`WZSWITCH_CONFIG_DIR` / `WZSWITCH_DATA_DIR`, 2.2): **ninguna prueba toca el
+registro de Windows ni el audio real**.
+
+- Generación de `config.txt`: con 0 → solo `Include:`; con > 0 → `Preamp:`
+  antes del `Include:`; formato `Preamp: +X.X dB` (un decimal, signo `+`).
+  (Cuando exista M1: orden `Device:`, `Preamp:`, `Include:`.)
+- No-op: mismo perfil y mismo volumen → no se reescribe, no hay respaldo nuevo,
+  no hay aviso externo; resultado `ok`.
+- Persistencia: `volumen_extra_db` se guarda en `estado.json` y se restaura al
+  reiniciar; clave ausente o inválida en un estado viejo → se usa `0`.
+- CLI `volumen`: acepta 0 y 0,5..6 en pasos de 0,5; rechaza −0,5, 6,5, 3,2 o
+  texto inválido con código 4 y sin tocar `config.txt` ni `estado.json`.
+- EQ apagado (Plano): con volumen extra, el `config.txt` lleva `Preamp:` +
+  `Include: wzswitch\Plano.txt`.
+- Modificación externa: con `config.txt` cambiado por otro programa y un cambio
+  de volumen pendiente, aplica el aviso de 5.1 (`forzar=True` continúa).
+- Deshacer: respaldo sin `Preamp:` → la perilla vuelve a 0; respaldo con
+  `Preamp: +3.5 dB` → la perilla vuelve a 3,5; respaldo con `Preamp:` externo
+  (p. ej. `-3.0 dB`, `+7,0 dB` o `+3,2 dB`) → el `config.txt` se restaura tal
+  cual, la perilla queda en 0, `perfil_activo = null`, `eq_encendido = false` y
+  se muestra "Configuración anterior restaurada"; Include huérfano con
+  `Preamp:` delante se salta como en 5.3.
+- UI offscreen (con `servicio` simulado): los tres tramos de color/aviso;
+  botones "−"/"+", "Volver a 0" y flechas; una sola escritura al soltar tras un
+  arrastre simulado (un solo respaldo con fecha); escritura diferida con
+  teclado/botones tras la pausa corta.
