@@ -11,12 +11,17 @@
 > ajusta 5.1–5.4, 8.2 y 9. Se planifica en el mismo bloque de trabajo que M1
 > (después de T6), porque ambas cambian la generación de `config.txt`; no cambia
 > el orden del resto.
+>
+> Nota (17 dic 2026): la sección 16 define **M10 (bandeja del sistema)** y quita
+> las prohibiciones de bandeja de 0.11, 8.1 y 14. Se planifica después de M6 y
+> antes de T7; T11 (overlay) sigue igual.
 
 ## 0. Resumen y decisiones cerradas
 
 **WZ Switch** es una app de escritorio para Windows 10/11 x64 que hace fácil usar
-**Equalizer APO**: muestra las salidas de audio reales, instala y activa APO sola
-en la primera configuración, permite elegir perfiles de EQ con un clic, importar
+**Equalizer APO**: muestra las salidas de audio reales, instala Equalizer APO en
+la primera configuración y abre el selector oficial para que el usuario marque
+la salida, permite elegir perfiles de EQ con un clic, importar
 perfiles de APO/AutoEq, eliminar los importados y deshacer cambios.
 
 Decisiones cerradas:
@@ -26,10 +31,13 @@ Decisiones cerradas:
    `Documents\Warzone4-EQ\Cambiar_APO_Sonar.ps1` y los accesos directos del
    escritorio del usuario **no se tocan** ni se mencionan en el código.
 2. **No copiar código de WZ Audio.** WZ Audio es solo referencia visual/funcional.
-3. **La app instala y activa APO automáticamente.** No manda al usuario a
+3. **La app instala Equalizer APO automáticamente.** No manda al usuario a
    "siguiente, siguiente": incluye el instalador oficial de Equalizer APO 1.4.2
-   x64, lo ejecuta en silencio y activa APO en la salida elegida. Un solo UAC en
-   la configuración inicial.
+   x64 y lo ejecuta en silencio (`/S`). La activación en la salida la hace el
+   **usuario** en el Device Selector oficial, que la app abre desde su carpeta
+   de instalación indicando qué salida marcar (7.3). La app **nunca** escribe
+   `FxProperties` ni `Child APOs`, no adapta código del Device Selector y no
+   reinicia `audiosrv`. Un solo UAC en la configuración inicial.
 4. **Perfiles acumulativos.** Importar nunca borra ni pisa perfiles existentes ni
    los incluidos. se puede elegir cualquiera con un clic.
 5. **Los perfiles importados se pueden eliminar.** Los incluidos no se eliminan
@@ -45,9 +53,10 @@ Decisiones cerradas:
 10. **Atajos globales:** `Ctrl+Alt+A` (activar/aplicar EQ), `Ctrl+Alt+B`
     (encender/apagar EQ para comparar), `Ctrl+Alt+N` (siguiente perfil).
 11. **Fuera de alcance v1:** Sonar, edición de curvas, audio 3D/espacial,
-    micrófono, chat de voz, banda/icono de tarea, autoactualización, nube,
-    base de datos de modelos de audífonos, firma digital del .exe. El overlay
-    opcional de T11 (sección 14) no habilita bandeja ni auto-switch.
+    micrófono, chat de voz, autoactualización, nube, base de datos de modelos
+    de audífonos, firma digital del .exe. La bandeja del sistema la agrega M10
+    (sección 16). El overlay opcional de T11 (sección 14) no habilita
+    auto-switch.
 
 ## 1. Stack y estructura
 
@@ -82,8 +91,8 @@ D:\WZ Audio Gral\
     importar.py                 (validación e importación no destructiva)
     eliminar.py                 (eliminación de importados a papelera)
     dispositivos.py             (salidas reales de Windows, salida predeterminada)
-    registro_apo.py             (detección de APO; activación en endpoint en Paso 4)
-    instalacion.py              (instalador silencioso, permisos, helper elevado en Paso 4)
+    registro_apo.py             (detección de APO, solo lectura)
+    instalacion.py              (instalador silencioso, permisos, helper elevado, selector, Paso 4)
     servicio.py                 (fachada única de lógica para UI/CLI)
     atajos.py                   (atajos globales, Paso 2)
     ui\
@@ -107,7 +116,7 @@ D:\WZ Audio Gral\
   recursos\
     wzswitch.ico                (si no existe, se puede generar uno simple)
   vendor\
-    EqualizerAPO64-1.4.2.exe    (instalador oficial sin modificar, lo agrega el usuario)
+    EqualizerAPO-x64-1.4.2.exe  (instalador oficial sin modificar, lo agrega el usuario)
     LICENCIA-EqualizerAPO.txt   (GPLv2)
   scripts\
     compilar.ps1                (PyInstaller, Paso 5)
@@ -133,7 +142,11 @@ D:\WZ Audio Gral\
 - Clave `HKLM\SOFTWARE\EqualizerAPO` (vista 64 bits, `KEY_WOW64_64KEY`):
   - `InstallPath` (ej. `C:\Program Files\EqualizerAPO`)
   - `ConfigPath` (ej. `C:\Program Files\EqualizerAPO\config`)
-- Si falta la clave: APO no está instalado (no adivinar rutas).
+- Se considera instalado solo con la clave **y archivos reales** (M3):
+  `DeviceSelector.exe`/`Configurator.exe`/`Editor.exe` o `EqualizerAPO.dll`, y
+  `config\config.txt`. Si falta la clave o los archivos, APO no está instalado
+  (no adivinar rutas); si la clave quedó huérfana, solo se avisa, nunca se
+  borra.
 - Versión: en `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\EqualizerAPO`
   valor `DisplayVersion` (o el `DisplayName == "Equalizer APO"`). Se espera
   `1.4.2`. Si hay APO instalado pero no es 1.4.x, la app funciona en modo
@@ -141,8 +154,9 @@ D:\WZ Audio Gral\
   activar/instalar.
 - `config_dir` = valor `ConfigPath`; `config.txt` = `config_dir\config.txt`;
   `perfiles_dir` = `config_dir\wzswitch`.
-- El respaldo de los APOs originales que hace APO está en
-  `HKLM\SOFTWARE\EqualizerAPO\Child APOs`. No tocarlo salvo en el Paso 4.
+- El respaldo de los APOs originales lo gestiona el propio Equalizer APO
+  (instalador/selector oficial) en `HKLM\SOFTWARE\EqualizerAPO\Child APOs`. La
+  app **nunca** lo escribe ni lo borra; `registro_apo.py` es solo lectura.
 
 ### 2.2 Datos de la app (`%LocalAppData%\WZSwitch`)
 
@@ -561,61 +575,88 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
   - Si no hay APO instalado: aviso con botón "Instalar y activar EQ" (abre el
     asistente, Paso 4).
   - Si APO está instalado pero la salida elegida no lo tiene activo: aviso
-    "El EQ no está activo en esta salida" con botón "Activar EQ aquí" (un UAC,
-    Paso 4) y enlace secundario "Abrir selector de dispositivos"
-    (`<InstallPath>\DeviceSelector.exe`) como alternativa manual.
+    "El EQ no está activo en esta salida" con botón "Marcar la salida en el
+    selector", que abre el Device Selector oficial desde su carpeta de
+    instalación (`<InstallPath>\DeviceSelector.exe`, directorio de trabajo =
+    carpeta de instalación) indicando qué salida marcar (7.3). La app no
+    escribe el registro para activar.
   - Si está activo: "EQ activo en esta salida".
 - Si la salida activa es una salida virtual de Sonar, no bloquear: solo mostrar
   el estado real.
 
-### 7.3 Instalación y activación automática (Paso 4)
+### 7.3 Instalación y activación (Paso 4)
 
-- **Instalador incluido**: `vendor\EqualizerAPO64-1.4.2.exe`, oficial y sin
+Ruta A: la app instala en silencio y **la activación la hace el usuario** en el
+Device Selector oficial. La app **nunca** escribe `FxProperties` ni
+`Child APOs`, **no** adapta código del Device Selector y **no** reinicia
+`audiosrv`; `registro_apo.py` es solo lectura.
+
+- **Instalador incluido**: `vendor\EqualizerAPO-x64-1.4.2.exe`, oficial y sin
   modificar. Si el archivo no está, la app no intenta descargarlo: muestra
   "Falta el instalador de Equalizer APO en la app" y el enlace oficial
   `https://sourceforge.net/projects/equalizerapo/`.
 - **Instalación silenciosa**: ejecutar el instalador con argumento `/S`
-  (elevado). Esperar a que termine; cerrar el `DeviceSelector.exe` /
-  `Configurator.exe` que el instalador abre al final. Verificar que quedaron
-  `EqualizerAPO.dll`, `config\config.txt` y la clave de registro.
+  (elevado). Esperar a que termine y verificar en modo solo lectura que
+  quedaron `EqualizerAPO.dll`, `config\config.txt` y la clave de registro.
+- **Marcaje de la salida (lo hace el usuario)**: la app abre el Device
+  Selector oficial (`<InstallPath>\DeviceSelector.exe`, con su carpeta de
+  instalación como directorio de trabajo) con una indicación clara de qué
+  salida marcar (la elegida en la app). **Si `/S` ya abrió el selector, se usa
+  ese y no se abre un segundo.** El usuario marca la salida, cierra el selector
+  y la app verifica en solo lectura que la salida quedó con APO activo.
 - **Permisos (UAC una vez)**: el helper elevado otorga al usuario actual
   permiso **Modificar** sobre `config.txt` y `config\wzswitch` (con
   herencia en la subcarpeta) usando `icacls` o API de Windows:
   `icacls "<config.txt>" /grant "<USUARIO>:(M)"` y
   `icacls "<config_dir>\wzswitch" /grant "<USUARIO>:(OI)(CI)M"`.
   No cambiar dueño ni permisos de toda la carpeta `config`.
-  El usuario se obtiene con `whoami` (ej. `PC\Carlos`).
-- **Activación de APO en la salida elegida**: reproducir lo que hace el
-  Device Selector oficial 1.4.2 (ver algoritmo en el prompt del Paso 4):
-  escribir los valores de `FxProperties` del endpoint y respaldar los
-  originales en `HKLM\SOFTWARE\EqualizerAPO\Child APOs\{guid}`, sin tocar
-  otros endpoints ni otros APOs del sistema. Modo normal en Windows 10/11:
-  `SFX/EFX` (valores `,5` = PRE y `,7` = POST), con alternativas si el driver
-  lo requiere. Después reiniciar el servicio de audio (`audiosrv`); si no se
-  puede o Windows lo pide, indicar "Reiniciá Windows y volvé a abrir WZ Switch".
-- **Un solo UAC** para toda la configuración inicial (instalar + permisos +
-  activar + respaldo del original + aplicar perfil inicial). Si más adelante el
-  usuario elige una salida nueva sin APO activo, hará falta otro UAC para
-  activarla (inevitable: el registro es de administrador).
+  **El usuario de Windows se obtiene antes de elevar** (ej. `whoami`,
+  `PC\Carlos`) **y se pasa al helper** como argumento.
+- **Un solo UAC** para toda la configuración inicial (instalar + permisos). El
+  marcaje de salidas lo hace el usuario en el selector oficial, así que la app
+  no necesita administrador después del primer uso.
+- **Detección (M3)**: APO instalado solo si están la clave **y** los archivos
+  reales (2.1). Si la clave quedó huérfana, solo se avisa; nunca se borran
+  claves del registro.
 - **Helper elevado**: el mismo ejecutable/script se relanza con
   `ShellExecuteW(..., "runas", ...)` y argumentos internos
-  `--configurar --guid <guid> --data-dir <ruta>`, muestra una ventana simple de
-  progreso ("Instalando Equalizer APO…", "Activando EQ en tus audífonos…",
-  "Dando permisos…", "Listo") y escribe `setup_resultado.json`
+  `--configurar --usuario <USUARIO> --data-dir <ruta>`, muestra una ventana
+  simple de progreso ("Instalando Equalizer APO…", "Dando permisos…", "Listo")
+  y escribe `setup_resultado.json`
   (`{"ok": true/false, "paso": "...", "mensaje": "..."}`). El proceso normal
-  espera el resultado y actualiza la UI. Si el usuario cancela el UAC:
-  "No se hizo ningún cambio. Podés intentarlo de nuevo."
+  espera el resultado y actualiza la UI.
+- **Errores y recuperaciones**:
+  - Si el usuario cancela el UAC o falla algo: botón **"Reintentar"** (no deja
+    estados a mitad); si cancela, "No se hizo ningún cambio. Podés intentarlo
+    de nuevo.".
+  - Si la salida correcta no quedó marcada (verificación en solo lectura):
+    **reabrir el selector** indicando qué salida marcar.
+  - Si falta reiniciar: **recordarlo** con las opciones de abajo.
+  - Si después de configurar no se escucha: **diagnóstico** con la
+    comprobación básica (APO instalado, activo en la salida elegida,
+    `config.txt` válido — pasa a T6; el diagnóstico completo es M6) y
+    explicar cómo **desmarcar la salida o desinstalar** Equalizer APO (Panel de
+    control / desinstalador oficial). La app no desinstala sola.
+- **Reinicio al final**: al terminar la configuración, ofrecer reiniciar con
+  **"Reiniciar ahora"** y **"Más tarde"** (hace falta reiniciar para que APO
+  quede activo; la app no reinicia sin pedirlo).
+  - "Reiniciar ahora": el proceso **sin elevar** escribe una entrada
+    `HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce` que relanza la app
+    una sola vez — **única escritura propia en el registro** de la app — y
+    luego reinicia Windows.
+  - "Más tarde": la app lo recuerda y, al abrirla a mano, retoma la
+    comprobación.
+  - Al abrir la app (por RunOnce o a mano) comprueba que APO esté activo en la
+    salida guardada y guía al usuario si falta algo.
 - **Primer uso**: al completarse la configuración con éxito, guardar el
   `config.txt` original y aplicar `Juego` como perfil inicial (para que el
   usuario escuche la diferencia al instante y pueda probar el interruptor).
 - Si el usuario ya tiene APO 1.4.2 instalado y activo en la salida elegida,
   solo se piden permisos de escritura (y respaldo del original) en un UAC; no
   se reinstala APO.
-- Si la activación automática falla (driver que no acepta APO), abrir
-  `DeviceSelector.exe` con un mensaje que explique marcar la salida y aceptar.
 - **Licencia**: Equalizer APO es GPLv2. Incluir `LICENCIA-EqualizerAPO.txt` y
-  atribución en README y "Acerca de". Si se adapta código del Device Selector,
-  el proyecto debe cumplir GPLv2 (ver 12).
+  atribución en README y "Acerca de". La app no adapta código del Device
+  Selector ni escribe los valores de activación (ver 12).
 
 ## 8. Interfaz (Paso 2 y 3)
 
@@ -632,7 +673,10 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
   adicional, no una segunda ventana principal.
 - Instancia única: si ya hay una abierta, la segunda ejecución la trae al
   frente y se cierra (mutex/`QLocalServer`).
-- Al cerrar, los atajos globales se liberan. No hay bandeja del sistema.
+- Al cerrar la ventana, la app queda en la **bandeja del sistema** (M10,
+  sección 16) y los atajos globales siguen funcionando; solo **"Salir"** cierra
+  del todo y libera los atajos. No hay autoarranque con Windows (el RunOnce de
+  7.3 es un relanzamiento único tras reiniciar, no autoarranque).
 
 ### 8.2 Contenido (de arriba a abajo)
 
@@ -694,12 +738,17 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
   1. "Bienvenido a WZ Switch. Vamos a dejar tu EQ listo en 3 pasos."
   2. "¿Por dónde escuchás?" lista de salidas reales (la predeterminada
      preseleccionada).
-  3. Resumen de lo que hará (instalar Equalizer APO si falta, activar el EQ en
-     esa salida, dar permiso de escritura y aplicar Juego) con la aclaración
-     "Windows va a pedir permiso de administrador una sola vez".
-  4. Progreso dentro del helper elevado. Al terminar: "¡Listo! Ya podés
-     escuchar la diferencia" con interruptor "EQ encendido" para comparar y
-     botón "Terminar".
+  3. Resumen de lo que hará (instalar Equalizer APO si falta, abrir el
+     selector oficial para que marques esa salida, dar permiso de escritura y
+     aplicar Juego) con la aclaración "Windows va a pedir permiso de
+     administrador una sola vez".
+  4. Progreso dentro del helper elevado (instalar + permisos). Al terminar, la
+     app abre el Device Selector oficial (si `/S` no lo abrió ya) con la
+     indicación clara de qué salida marcar.
+  5. Al cerrar el selector, la app comprueba en solo lectura que la salida
+     quedó con APO activo y ofrece reiniciar: "Reiniciar ahora" / "Más tarde"
+     (7.3). Con todo listo: "¡Listo! Ya podés escuchar la diferencia" con
+     interruptor "EQ encendido" para comparar y botón "Terminar".
 - Si el usuario cancela, la app queda abierta en modo limitado: muestra
   claramente "Falta configurar el EQ" y un botón "Configurar" para reintentar.
 - Si ya está todo configurado, el asistente no aparece.
@@ -738,7 +787,7 @@ python -m wzswitch.cli deshacer [--forzar] [--json]
 python -m wzswitch.cli volumen <dB> [--json]           (M9: volumen extra global, 0..+6, pasos de 0,5)
 python -m wzswitch.cli salidas listar [--json]
 python -m wzswitch.cli salidas usar <guid> [--json]      (manual, cambia la salida real)
-python -m wzswitch.cli configurar --guid <guid> [--json]  (Paso 4; requiere admin)
+python -m wzswitch.cli configurar [--json]  (Paso 4; requiere admin: instala en silencio y da permisos; abre el selector oficial; no escribe FxProperties)
 ```
 
 Globales: `--config-dir <ruta>` y `--data-dir <ruta>` (para pruebas; si se
@@ -757,7 +806,14 @@ fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
   instalarlo por vos." (botón Configurar). Si falla la instalación automática:
   explicar y ofrecer enlace oficial.
 - APO sin activar en la salida: "El EQ no está activo en esta salida." botón
-  "Activar EQ aquí" + "Abrir selector de dispositivos".
+  "Marcar la salida en el selector" (abre el Device Selector oficial desde su
+  carpeta de instalación, indicando qué salida marcar).
+- Instalación cancelada o fallida: "Reintentar"; no queda nada a mitad (7.3).
+- Falta reiniciar después de instalar: recordarlo con "Reiniciar ahora" /
+  "Más tarde" (7.3).
+- Sin sonido después de configurar: diagnóstico básico (APO instalado, activo
+  en la salida, `config.txt` válido) y cómo desmarcar la salida o desinstalar
+  Equalizer APO (7.3).
 - Sin salidas activas: "No se encontraron salidas de audio activas. Revisá que
   los audífonos estén conectados."
 - Salida guardada desconectada: "Tus audífonos no están conectados. Conectalos
@@ -780,7 +836,7 @@ fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
 
 - `scripts\compilar.ps1`: usa PyInstaller en modo **onefile**, sin consola
   (`--windowed`), nombre `WZSwitch.exe`, ícono `recursos\wzswitch.ico` si
-  existe, incluye `ui\estilos.qss`, `ui\iconos\*`, `vendor\EqualizerAPO64-1.4.2.exe`
+  existe, incluye `ui\estilos.qss`, `ui\iconos\*`, `vendor\EqualizerAPO-x64-1.4.2.exe`
   y `vendor\LICENCIA-EqualizerAPO.txt` como datos. Salida en `dist\WZSwitch.exe`.
 - Antes de compilar, el script verifica que exista el instalador en `vendor\` y
   muestra su SHA-256. Si falta, se detiene con instrucciones (no lo descarga).
@@ -788,26 +844,26 @@ fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
   qué hace, requisitos (Windows 10 2004+ / Windows 11 x64, Equalizer APO
   1.4.2 que la app instala), cómo se usa (primera vez, elegir perfil,
   importar, eliminar, deshacer, atajos), qué hace con el sistema (instala APO,
-  activa en la salida elegida, permisos, respaldos), **aviso de SmartScreen**
+  abre el selector oficial para marcar la salida, permisos, respaldos), **aviso de SmartScreen**
   (aparece "Windows protegió tu PC" → "Más información" → "Ejecutar de todas
   formas"; explicar por qué: el .exe no está firmado digitalmente), dónde están
   los respaldos, cómo desinstalar / dejar todo como estaba, que no toca el
   script viejo de Warzone 4/Sonar, créditos y licencias (Equalizer APO GPLv2,
   AutoEq mencionado, sin código de WZ Audio).
-- Licencia: si WZ Switch adapta código del Device Selector de Equalizer APO
-  (GPLv2), el proyecto debe distribuirse bajo GPLv2 con el texto de licencia y
-  la atribución correspondiente. Si se implementa la activación sin copiar
-  código (a partir de la documentación y el comportamiento), igual se incluye
-  la licencia del instalador incluido y la atribución a Equalizer APO.
+- Licencia: WZ Switch no adapta código del Device Selector ni escribe los
+  valores de activación de APO (7.3); incluye el instalador oficial (GPLv2) sin
+  modificar, por lo que se incluye `LICENCIA-EqualizerAPO.txt` y la atribución
+  a Equalizer APO en README y "Acerca de".
 - No se firma el ejecutable (fuera de alcance). No se incluye actualizador.
 
 ## 13. Criterios de aceptación finales (resumen)
 
 1. En una PC limpia con Windows 10/11 x64, WZSwitch.exe arranca sin Python.
-2. El asistente instala Equalizer APO 1.4.2 con un solo UAC, activa el EQ en
-   la salida elegida, deja permisos y aplica Juego. El usuario escucha el
-   cambio al encender/apagar el EQ.
-3. Sin administrador después del primer uso (salvo activar una salida nueva).
+2. El asistente instala Equalizer APO 1.4.2 con un solo UAC, abre el selector
+   oficial para que el usuario marque la salida elegida, deja permisos y aplica
+   Juego. El usuario escucha el cambio al encender/apagar el EQ.
+3. Sin administrador por parte de la app después del primer uso (marcar una
+   salida nueva lo hace el usuario en el selector oficial).
 4. Elegir una tarjeta aplica el perfil al instante; `config.txt` lleva el
    `Include: wzswitch\<archivo>.txt` del perfil, precedido **solo** por
    `Preamp:` cuando hay volumen extra (M9) y por `Device:` cuando exista M1
@@ -827,7 +883,7 @@ fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
 
 > Pedido explícito del usuario (17 dic 2026). Es la única excepción a “una sola
 > ventana” (0.9 y 8.1). No se implementa hasta después de T8 y con pedido
-> explícito; no cambia el alcance de T5–T8. No habilita bandeja, animaciones ni
+> explícito; no cambia el alcance de T5–T8. No habilita animaciones ni
 > cambio automático de perfil. Solo WZ Audio Gral, APO-only.
 
 ### 14.1 Objetivo y alcance
@@ -847,8 +903,9 @@ fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
   - `overlay_visible` (bool);
   - `overlay_x`, `overlay_y` (posición guardada, enteros en píxeles lógicos).
 - Al iniciar la app se restaura la visibilidad y la posición guardadas. El
-  overlay vive mientras la app está abierta; cerrar la app lo cierra. No hay
-  bandeja del sistema ni autoarranque.
+  overlay vive mientras la app está abierta; cerrar la ventana la deja en la
+  bandeja (M10) y el overlay sigue visible; solo "Salir" cierra la app y lo
+  cierra. No hay autoarranque.
 
 ### 14.3 Apariencia e interacción
 
@@ -981,3 +1038,40 @@ registro de Windows ni el audio real**.
   botones "−"/"+", "Volver a 0" y flechas; una sola escritura al soltar tras un
   arrastre simulado (un solo respaldo con fecha); escritura diferida con
   teclado/botones tras la pausa corta.
+
+---
+
+## 16. M10 — Bandeja del sistema
+
+> Pedido explícito del usuario (17 dic 2026); solo planificado. Se planifica
+> **después de M6 y antes de T7**. Quita las prohibiciones de bandeja de 0.11,
+> 8.1 y la sección 14; T11 (overlay) sigue igual.
+
+### 16.1 Comportamiento
+
+- **Cerrar la ventana la deja en la bandeja** (ícono con tooltip "WZ Switch"):
+  la app sigue funcionando y los atajos globales siguen activos. **La primera
+  vez**, un aviso: "WZ Switch sigue funcionando en la bandeja. Doble clic para
+  abrir; clic derecho para el menú."
+- **Menú de clic derecho**: lista de perfiles (un clic aplica el perfil),
+  interruptor "EQ encendido", "Abrir" y "Salir". **Doble clic** en el ícono
+  abre la ventana principal.
+- **Aplicar perfiles desde la bandeja pasa por `servicio.py`** con el flujo
+  normal (5.1: respaldo, aviso de modificación externa, no-op). **Si hace falta
+  confirmar**, la app **muestra la ventana principal** para que el usuario
+  confirme ahí; la bandeja no resuelve confirmaciones por su cuenta.
+- **"Salir"** cierra del todo (el ícono desaparece) y **libera los atajos
+  globales**.
+- **No arranca con Windows**: no se escribe ninguna clave Run/autoarranque. El
+  RunOnce de 7.3 es un relanzamiento único tras el reinicio de la instalación
+  y no es autoarranque.
+
+### 16.2 Archivos y pruebas
+
+- *Archivos probables:* `ui/ventana.py` (closeEvent), `ui/app.py`, `ui/iconos/`
+  (ícono de bandeja propio), pruebas.
+- *Pruebas:* con `servicio` simulado y carpetas temporales: cerrar ventana → la
+  app sigue viva en la bandeja (no sale); el menú se construye con los perfiles
+  reales; aplicar desde el menú pasa por el servicio y, si hay confirmación, se
+  abre la ventana principal; "Salir" libera los atajos y termina el proceso. La
+  presencia real del ícono en la bandeja se verifica a mano en Windows.
