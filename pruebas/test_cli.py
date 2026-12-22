@@ -94,6 +94,40 @@ def test_perfiles_importar_preguntar_pide_confirmacion(cfg, capsys, datos_dir):
     assert datos["datos"]["motivo"] == "preamp"
 
 
+def test_perfiles_importar_avisa_device(cfg, capsys, tmp_path):
+    origen = tmp_path / "con_device.txt"
+    origen.write_text(
+        "Device: {11111111-2222-3333-4444-555555555555}\n"
+        "Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.41\n",
+        encoding="utf-8",
+    )
+    codigo = cli.main(
+        _argv(cfg, "perfiles", "importar", str(origen), "--preamp", "mantener")
+    )
+    assert codigo == 0
+    salida = capsys.readouterr().out
+    assert "Device:" in salida
+    contenido = (Path(cfg[0]) / "wzswitch" / "con_device.txt").read_text(encoding="utf-8")
+    assert "Device:" not in contenido
+    # el original no se modifica
+    assert origen.read_text(encoding="utf-8").startswith("Device:")
+
+
+def test_perfiles_importar_channel_l_rechaza(cfg, capsys, tmp_path):
+    origen = tmp_path / "canal_l.txt"
+    origen.write_text(
+        "Channel: L\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.41\n",
+        encoding="utf-8",
+    )
+    codigo = cli.main(
+        _argv(cfg, "perfiles", "importar", str(origen), "--preamp", "mantener")
+    )
+    assert codigo == 4  # validacion
+    salida = capsys.readouterr().out
+    assert "línea 1" in salida
+    assert "Channel: all" in salida
+
+
 # --- deshacer ---
 
 

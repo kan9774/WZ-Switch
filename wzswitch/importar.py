@@ -6,6 +6,7 @@ el catálogo. Nunca pisa un perfil existente: ante colisión agrega ` (2)`,
 """
 
 from pathlib import Path
+import re
 
 from .catalogo import cargar_catalogo, guardar_catalogo
 from .modelos import resultado_confirmacion, resultado_error, resultado_ok
@@ -13,6 +14,7 @@ from .perfiles import (
     aplicar_preamp_al_texto,
     evaluar_preamp,
     leer_texto,
+    mensaje_channel_no_soportado,
     mensaje_preamp_con_coma,
     parsear_texto,
 )
@@ -21,6 +23,10 @@ from .util import nombre_seguro, sello_tiempo_iso
 TAMANIO_MAXIMO = 2 * 1024 * 1024  # 2 MB
 
 MODOS_PREAMP = ("preguntar", "aceptar", "mantener")
+
+# `Device:` fija una salida de audio concreta: al importar se quita (un GUID
+# de otra PC dejaría el perfil mudo) con aviso al usuario (ESPECIFICACION 4).
+_RE_DEVICE = re.compile(r"^\s*Device\s*:", re.IGNORECASE)
 
 
 def _nombre_unico(perfiles_dir: Path, base: str) -> str:
@@ -38,12 +44,44 @@ def _normalizar_salto(texto: str) -> str:
     return texto.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _quitar_device(texto: str) -> tuple[str, list]:
+    """Quita las líneas `Device:` y devuelve `(texto, numeros_de_linea)`.
+
+    Un `Device:` con el GUID de otra PC haría que APO ignore el perfil entero
+    en silencio; el archivo original no se toca, solo el texto a importar.
+    """
+    conservadas = []
+    quitadas = []
+    for numero, linea in enumerate(texto.split("\n"), 1):
+        if _RE_DEVICE.match(linea.split("#", 1)[0]):
+            quitadas.append(numero)
+            continue
+        conservadas.append(linea)
+    return "\n".join(conservadas), quitadas
+
+
+def _aviso_device(numeros: list) -> str | None:
+    """Aviso para el usuario sobre las líneas `Device:` quitadas, o None."""
+    if not numeros:
+        return None
+    if len(numeros) == 1:
+        detalle = f"la línea {numeros[0]}"
+        inicio = "Se quitó la línea «Device:»"
+    else:
+        detalle = "las líneas " + ", ".join(str(n) for n in numeros)
+        inicio = f"Se quitaron {len(numeros)} líneas «Device:»"
+    return (
+        f"{inicio} ({detalle}) al importar: un perfil no debe apuntar a la "
+        "salida de otra PC. El archivo original no se modificó."
+    )
+
+
 def _validar_origen(rutas, origen):
     """Valida el archivo `origen` y calcula la propuesta de preamp.
 
-    Si todo es correcto devuelve `(texto, perfil, evaluacion)`; si algo falla,
-    un `Resultado` de error con el mismo mensaje que usaría `importar_perfil`.
-    No copia ni escribe nada.
+    Si todo es correcto devuelve `(texto, perfil, evaluacion, avisos)`; si algo
+    falla, un `Resultado` de error con el mismo mensaje que usaría
+    `importar_perfil`. No copia ni escribe nada.
     """
     if rutas.perfiles_dir is None:
         return resultado_error(
@@ -67,8 +105,17 @@ def _validar_origen(rutas, origen):
     except (OSError, UnicodeDecodeError) as exc:
         return resultado_error(f"No se pudo leer el archivo: {exc}")
 
+    texto, lineas_device = _quitar_device(texto)
+    avisos = []
+    aviso_device = _aviso_device(lineas_device)
+    if aviso_device:
+        avisos.append(aviso_device)
+
     perfil = parsear_texto(texto)
     if perfil.directivas_desconocidas:
+        mensaje_canal = mensaje_channel_no_soportado(perfil.directivas_desconocidas)
+        if mensaje_canal:
+            return resultado_error(mensaje_canal, "validacion")
         mensaje_coma = mensaje_preamp_con_coma(perfil.directivas_desconocidas)
         if mensaje_coma:
             return resultado_error(mensaje_coma)
@@ -84,7 +131,7 @@ def _validar_origen(rutas, origen):
             "importar."
         )
 
-    return texto, perfil, evaluar_preamp(perfil)
+    return texto, perfil, evaluar_preamp(perfil), avisos
 
 
 def previsualizar_importacion(rutas, origen):
@@ -101,7 +148,7 @@ def previsualizar_importacion(rutas, origen):
     if not isinstance(validacion, tuple):
         return resultado_error(validacion.mensaje, "validacion", validacion.datos)
 
-    _texto, perfil, evaluacion = validacion
+    _texto, perfil, evaluacion, avisos = validacion
     origen = Path(origen)
     return resultado_ok(
         "Perfil válido.",
@@ -114,7 +161,7 @@ def previsualizar_importacion(rutas, origen):
             "motivo": evaluacion.motivo,
             "filtros_validos": sum(1 for f in perfil.filtros if f.activo),
             "lineas_invalidas": len(perfil.lineas_invalidas),
-            "advertencias": list(evaluacion.advertencias),
+            "advertencias": list(evaluacion.advertencias) + avisos,
             "archivo_sugerido": nombre_seguro(origen.name),
         },
     )
@@ -136,7 +183,7 @@ def importar_perfil(rutas, origen, nombre=None, modelo=None, preamp="preguntar")
     validacion = _validar_origen(rutas, origen)
     if not isinstance(validacion, tuple):
         return validacion
-    texto, perfil, evaluacion = validacion
+    texto, perfil, evaluacion, avisos = validacion
 
     origen = Path(origen)
     base_nombre = nombre if nombre is not None else origen.name
@@ -151,7 +198,7 @@ def importar_perfil(rutas, origen, nombre=None, modelo=None, preamp="preguntar")
                 "preamp_actual": evaluacion.preamp_actual,
                 "pico_db": evaluacion.pico_db,
                 "necesario": evaluacion.necesario,
-                "advertencias": evaluacion.advertencias,
+                "advertencias": list(evaluacion.advertencias) + avisos,
                 "archivo_sugerido": sugerido,
             },
         )
@@ -182,4 +229,7 @@ def importar_perfil(rutas, origen, nombre=None, modelo=None, preamp="preguntar")
     }
     guardar_catalogo(rutas, catalogo)
 
-    return resultado_ok(f"Perfil {destino} importado.", {"archivo": destino})
+    mensaje = f"Perfil {destino} importado."
+    if avisos:
+        mensaje += " " + " ".join(avisos)
+    return resultado_ok(mensaje, {"archivo": destino, "advertencias": avisos})

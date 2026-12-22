@@ -2,8 +2,8 @@
 
 Solo biblioteca estándar y la lógica de `wzswitch`; nunca importa PySide6.
 
-Comandos: `estado`, `perfiles listar|aplicar|importar|eliminar`, `deshacer`,
-`salidas listar|usar`, `configurar`. Flags globales `--config-dir`,
+Comandos: `estado`, `volumen`, `perfiles listar|aplicar|importar|eliminar`,
+`deshacer`, `salidas listar|usar`, `configurar`. Flags globales `--config-dir`,
 `--data-dir`, `--json`, `--debug` (van antes del comando).
 
 Códigos de salida: ok→0, error→1, requiere_confirmacion→2, no_encontrado→3,
@@ -42,6 +42,14 @@ def _construir_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="comando", required=True)
 
     sub.add_parser("estado", help="Muestra el estado actual.")
+
+    p_volumen = sub.add_parser(
+        "volumen", help="Fija el volumen extra global (0 a +6 dB, pasos de 0,5)."
+    )
+    p_volumen.add_argument("db", help="Volumen extra en dB (por ejemplo, 2.5).")
+    p_volumen.add_argument(
+        "--forzar", action="store_true", help="Continúa aunque config.txt haya cambiado."
+    )
 
     p_deshacer = sub.add_parser("deshacer", help="Deshace el último cambio de config.txt.")
     p_deshacer.add_argument(
@@ -121,6 +129,11 @@ def _imprimir_resultado(args, resultado) -> int:
                 "Volvé a ejecutar con --preamp aceptar para aplicarlo "
                 "o --preamp mantener para conservar el actual."
             )
+        elif resultado.codigo == "requiere_confirmacion" and datos.get("motivo") == "salida_invalida":
+            print(
+                "La salida guardada ya no está conectada. Re-apuntala desde la "
+                "app o aplicá global, y reintentá."
+            )
     return _CODIGOS_SALIDA.get(resultado.codigo, 1)
 
 
@@ -132,9 +145,11 @@ def _imprimir_estado(args, estado: dict) -> int:
     activo = estado.get("perfil_activo") or "ninguno"
     ultimo = estado.get("ultimo_perfil") or "ninguno"
     salida = estado.get("salida") or "sin cambiar"
+    volumen = estado.get("volumen_extra_db") or 0
     print(f"EQ encendido: {encendido}")
     print(f"Perfil activo: {activo}")
     print(f"Último perfil: {ultimo}")
+    print(f"Volumen extra: +{float(volumen):.1f} dB")
     print(f"Salida: {salida}")
     return 0
 
@@ -228,11 +243,33 @@ def _ejecutar_configurar(args, rutas) -> int:
     return _imprimir_resultado(args, resultado)
 
 
+def _ejecutar_volumen(args, rutas) -> int:
+    """M9: `volumen <dB>`; texto inválido o fuera de rango sale con código 4."""
+    try:
+        valor = float(args.db)
+    except (TypeError, ValueError):
+        from .modelos import resultado_error
+
+        return _imprimir_resultado(
+            args,
+            resultado_error(
+                "El volumen extra debe ser un número entre 0 y +6 dB "
+                "(por ejemplo, 2.5).",
+                "validacion",
+            ),
+        )
+    return _imprimir_resultado(
+        args, servicio.volumen(rutas, valor, forzar=args.forzar)
+    )
+
+
 def _ejecutar(args) -> int:
     rutas = resolver_rutas(config_dir=args.config_dir, data_dir=args.data_dir)
 
     if args.comando == "estado":
         return _imprimir_estado(args, servicio.obtener_estado(rutas))
+    if args.comando == "volumen":
+        return _ejecutar_volumen(args, rutas)
     if args.comando == "deshacer":
         return _imprimir_resultado(args, servicio.deshacer(rutas, forzar=args.forzar))
     if args.comando == "perfiles":

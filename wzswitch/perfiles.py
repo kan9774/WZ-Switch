@@ -71,6 +71,8 @@ INCLUIDOS = [
 # rechaza con mensaje claro, no se acepta ni se normaliza en silencio.
 _RE_PREAMP = re.compile(r"^\s*Preamp\s*:\s*([+-]?\d+(?:\.\d+)?)\s*dB\s*$", re.IGNORECASE)
 _RE_FILTER = re.compile(r"^\s*Filter\s*(\d+)?\s*:\s*(.*)$", re.IGNORECASE)
+# `Channel: all` es neutro; otro canal se rechaza al importar (ESPECIFICACION 3.1).
+_RE_CHANNEL = re.compile(r"^\s*Channel\s*:\s*(.*)$", re.IGNORECASE)
 _RE_ON_OFF = re.compile(r"^(ON|OFF)\b", re.IGNORECASE)
 _RE_FC = re.compile(r"\bFc\s*([+-]?\d+(?:[.,]\d+)?)\s*Hz\b", re.IGNORECASE)
 _RE_GAIN = re.compile(r"\bGain\s*([+-]?\d+(?:[.,]\d+)?)\s*dB\b", re.IGNORECASE)
@@ -80,6 +82,21 @@ _RE_PREAMP_INICIO = re.compile(r"^\s*Preamp\s*:", re.IGNORECASE)
 _RE_COMA_DECIMAL = re.compile(r"\d\s*,\s*\d")
 # Pendiente en dB/octava al inicio de LSC/HSC (forma no soportada para preamp).
 _RE_PENDIENTE_SHELF = re.compile(r"^\s*[+-]?\d+(?:[.,]\d+)?\s*dB\b", re.IGNORECASE)
+
+
+def mensaje_channel_no_soportado(directivas) -> str | None:
+    """Si una directiva es un `Channel:` distinto de `all`, devuelve el
+    mensaje claro con el número de línea; si no, `None` (ESPECIFICACION 3.1/4).
+    """
+    for numero, texto in directivas:
+        m = _RE_CHANNEL.match(texto)
+        if m and m.group(1).strip().lower() != "all":
+            return (
+                f"Canal no soportado en la línea {numero}: «{texto.strip()}». "
+                "WZ Switch solo acepta «Channel: all»; un perfil por canal "
+                "haría mal el cálculo del preamp."
+            )
+    return None
 
 
 def mensaje_preamp_con_coma(directivas) -> str | None:
@@ -220,6 +237,13 @@ def parsear_texto(texto: str) -> PerfilParseado:
         if m:
             if preamp is None:  # el primer Preamp gana
                 preamp = _numero_a_float(m.group(1))
+            continue
+
+        m = _RE_CHANNEL.match(linea)
+        if m:
+            if m.group(1).strip().lower() == "all":
+                continue  # directiva neutra: ni preamp ni filtro
+            directivas_desconocidas.append((numero_linea, cruda.strip()))
             continue
 
         m = _RE_FILTER.match(linea)

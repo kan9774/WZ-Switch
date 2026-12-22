@@ -20,8 +20,8 @@ from . import registro_apo as registro_apo_mod
 from .catalogo import listar_perfiles as _listar_crudo
 from .dispositivos import listar_salidas as _listar_salidas_crudo
 from .dispositivos import aplicar_salida as _aplicar_salida
-from .estado import cargar_estado, guardar_estado
-from .modelos import resultado_confirmacion, resultado_error, resultado_ok
+from .estado import cargar_estado, guardar_estado, volumen_es_valido
+from .modelos import Resultado, resultado_confirmacion, resultado_error, resultado_ok
 from .perfiles import (
     es_incluido_conocido,
     parsear_archivo,
@@ -112,15 +112,58 @@ def contar_respaldos(rutas) -> int:
 # Escritura
 # ---------------------------------------------------------------------------
 
-def aplicar_perfil(rutas, archivo: str, forzar: bool = False, estado=None):
-    _asegurar_incluidos(rutas)
+def aplicar_perfil(rutas, archivo: str, forzar: bool = False, estado=None, salidas=None):
     estado = _resolver_estado(rutas, estado)
+    problema = _validar_salida(rutas, estado, salidas)
+    if problema is not None:
+        return problema
+    _asegurar_incluidos(rutas)
     return config_apo.aplicar_perfil_a_config(rutas, estado, archivo, forzar=forzar)
 
 
-def deshacer(rutas, forzar: bool = False, estado=None):
+def deshacer(rutas, forzar: bool = False, estado=None, salidas=None):
     estado = _resolver_estado(rutas, estado)
+    problema = _validar_salida(rutas, estado, salidas)
+    if problema is not None:
+        return problema
     return config_apo.deshacer(rutas, estado, forzar=forzar)
+
+
+def volumen(rutas, valor, forzar: bool = False, estado=None, salidas=None):
+    """Fija el volumen extra global (M9) y lo aplica por el flujo normal de 5.1.
+
+    `valor` debe estar entre 0 y +6 dB en pasos de 0,5; si no, `validacion` y no
+    se toca nada. Sin perfil activo solo guarda el valor en `estado.json` (se
+    aplicará en el próximo perfil). Con perfil activo reescribe `config.txt`
+    (respaldo, aviso externo y no-op incluidos).
+    """
+    if not volumen_es_valido(valor):
+        return resultado_error(
+            "El volumen extra debe estar entre 0 y +6 dB, en pasos de 0,5.",
+            "validacion",
+        )
+    valor = float(valor)
+    estado = _resolver_estado(rutas, estado)
+    archivo = estado.get("perfil_activo")
+    if archivo:
+        problema = _validar_salida(rutas, estado, salidas)
+        if problema is not None:
+            return problema
+        anterior = estado.get("volumen_extra_db")
+        estado["volumen_extra_db"] = valor
+        resultado = config_apo.aplicar_perfil_a_config(
+            rutas, estado, archivo, forzar=forzar
+        )
+        if not resultado.ok and resultado.codigo != "ok":
+            # Si la escritura no se hizo, no se deja el valor cambiado en memoria.
+            estado["volumen_extra_db"] = anterior
+        return resultado
+    estado["volumen_extra_db"] = valor
+    guardar_estado(rutas, estado)
+    return resultado_ok(
+        f"Volumen extra: +{valor:.1f} dB (se aplicará al próximo perfil).",
+        {"volumen_extra_db": valor, "aplicado": False},
+    )
 
 
 def previsualizar_importacion(rutas, origen):
@@ -158,8 +201,22 @@ def importar_perfil(
 
     archivo = (resultado.datos or {}).get("archivo")
     if not aplicar:
-        return resultado_ok(
-            f"Perfil {archivo} importado.", {"importado": True, "archivo": archivo}
+        avisos = (resultado.datos or {}).get("advertencias") or []
+        datos = {"importado": True, "archivo": archivo}
+        if avisos:
+            datos["advertencias"] = avisos
+        mensaje = f"Perfil {archivo} importado."
+        if avisos:
+            mensaje += " " + " ".join(avisos)
+        return resultado_ok(mensaje, datos)
+
+    problema = _validar_salida(rutas, estado)
+    if problema is not None:
+        datos = dict(problema.datos or {})
+        datos["importado"] = True
+        datos["archivo"] = archivo
+        return resultado_confirmacion(
+            f"Perfil {archivo} importado pero no aplicado. {problema.mensaje}", datos
         )
 
     aplicacion = config_apo.aplicar_perfil_a_config(rutas, estado, archivo, forzar=forzar)
@@ -182,8 +239,11 @@ def importar_perfil(
     )
 
 
-def eliminar_perfil(rutas, archivo: str, forzar: bool = False, estado=None):
+def eliminar_perfil(rutas, archivo: str, forzar: bool = False, estado=None, salidas=None):
     estado = _resolver_estado(rutas, estado)
+    problema = _validar_salida(rutas, estado, salidas)
+    if problema is not None:
+        return problema
     return eliminar_mod.eliminar_perfil(rutas, estado, archivo, forzar=forzar)
 
 
@@ -198,10 +258,81 @@ def elegir_salida(rutas, guid: str, estado=None):
     return resultado
 
 
-def encender_eq(rutas, forzar: bool = False, estado=None):
-    """Activa el EQ con el último perfil válido, si no `Juego.txt`, si no el primero con filtros."""
-    _asegurar_incluidos(rutas)
+# ---------------------------------------------------------------------------
+# Validación de la salida guardada y operaciones de salida (M1, ESPECIFICACION 5.1)
+# ---------------------------------------------------------------------------
+
+def _validar_salida(rutas, estado: dict, salidas=None):
+    """None o `Resultado` `requiere_confirmacion` con `motivo="salida_invalida"`.
+
+    Si `estado["salida"]` tiene un GUID válido pero la lista de salidas (la
+    inyectada en `salidas` o la enumerada) no lo contiene, la salida guardada
+    desapareció (desconectada o GUID cambiado). Un fallo de enumeración no
+    bloquea la escritura.
+    """
+    guid = config_apo._guid_salida(estado)
+    if guid is None:
+        return None
+    if salidas is None:
+        try:
+            salidas = listar_salidas(rutas)
+        except Exception:
+            return None
+    if salidas is None:
+        return None
+    for salida in salidas:
+        if getattr(salida, "guid", None) == guid:
+            return None
+    return resultado_confirmacion(
+        f"La salida guardada (GUID {guid}) ya no está conectada.",
+        {"motivo": "salida_invalida", "guid": guid},
+    )
+
+
+def reapuntar_salida(rutas, estado=None, salidas=None) -> Resultado:
+    """Re-apunta la salida: usa la predeterminada o la primera disponible.
+
+    Aplica la salida elegida como predeterminada de Windows (`_aplicar_salida`)
+    y guarda el GUID en `estado["salida"]`.
+    """
+    if salidas is None:
+        try:
+            salidas = listar_salidas(rutas)
+        except Exception:
+            salidas = []
+    if not salidas:
+        return resultado_error("No hay salidas de audio activas.")
+    salida = next((s for s in salidas if s.es_predeterminada), salidas[0])
+    resultado = _aplicar_salida(salida.guid, rutas)
+    if not resultado.ok:
+        return resultado
     estado = _resolver_estado(rutas, estado)
+    estado["salida"] = salida.guid
+    guardar_estado(rutas, estado)
+    return resultado_ok(
+        f"Salida re-apuntada a {salida.nombre}.",
+        {"salida": salida.guid, "nombre": salida.nombre},
+    )
+
+
+def olvidar_salida(rutas, estado=None) -> Resultado:
+    """Aplica global: `estado["salida"]` pasa a None (sin línea `Device:`)."""
+    estado = _resolver_estado(rutas, estado)
+    estado["salida"] = None
+    guardar_estado(rutas, estado)
+    return resultado_ok(
+        "Salida global: no se escribe ninguna línea Device.",
+        {"salida": None},
+    )
+
+
+def encender_eq(rutas, forzar: bool = False, estado=None, salidas=None):
+    """Activa el EQ con el último perfil válido, si no `Juego.txt`, si no el primero con filtros."""
+    estado = _resolver_estado(rutas, estado)
+    problema = _validar_salida(rutas, estado, salidas)
+    if problema is not None:
+        return problema
+    _asegurar_incluidos(rutas)
 
     ultimo = estado.get("ultimo_perfil")
     objetivo = None
@@ -223,26 +354,32 @@ def encender_eq(rutas, forzar: bool = False, estado=None):
     return config_apo.aplicar_perfil_a_config(rutas, estado, objetivo, forzar=forzar)
 
 
-def apagar_eq(rutas, forzar: bool = False, estado=None):
+def apagar_eq(rutas, forzar: bool = False, estado=None, salidas=None):
     """Apaga el EQ aplicando `Plano.txt`; si ya está apagado, no escribe nada."""
-    _asegurar_incluidos(rutas)
     estado = _resolver_estado(rutas, estado)
     if not estado.get("eq_encendido"):
         return resultado_ok("El EQ ya está apagado.", {"encendido": False})
+    problema = _validar_salida(rutas, estado, salidas)
+    if problema is not None:
+        return problema
+    _asegurar_incluidos(rutas)
     return config_apo.aplicar_perfil_a_config(rutas, estado, _PLANO, forzar=forzar)
 
 
-def alternar_eq(rutas, forzar: bool = False, estado=None):
+def alternar_eq(rutas, forzar: bool = False, estado=None, salidas=None):
     estado = _resolver_estado(rutas, estado)
     if estado.get("eq_encendido"):
-        return apagar_eq(rutas, forzar=forzar, estado=estado)
-    return encender_eq(rutas, forzar=forzar, estado=estado)
+        return apagar_eq(rutas, forzar=forzar, estado=estado, salidas=salidas)
+    return encender_eq(rutas, forzar=forzar, estado=estado, salidas=salidas)
 
 
-def siguiente_perfil(rutas, forzar: bool = False, estado=None):
+def siguiente_perfil(rutas, forzar: bool = False, estado=None, salidas=None):
     """Cicla al siguiente perfil de la lista (con vuelta al inicio) y lo aplica."""
-    _asegurar_incluidos(rutas)
     estado = _resolver_estado(rutas, estado)
+    problema = _validar_salida(rutas, estado, salidas)
+    if problema is not None:
+        return problema
+    _asegurar_incluidos(rutas)
     perfiles = _listar_crudo(rutas)
     if not perfiles:
         return resultado_error("No hay perfiles para ciclar.")

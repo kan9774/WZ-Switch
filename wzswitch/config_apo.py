@@ -22,6 +22,18 @@ MAX_RESPALDOS = 50
 # `config_original.txt`, que no es un respaldo fechado.
 _RE_RESPALDO = re.compile(r"^config_\d{8}_\d{6}_\d{3}\.txt$")
 _RE_INCLUDE = re.compile(r"^\s*Include\s*:\s*(.+?)\s*$", re.IGNORECASE)
+# Línea `Preamp:` tal como la escribe la app (ESPECIFICACION 5.1/5.3).
+_RE_PREAMP_ESTRICTO = re.compile(
+    r"^\s*Preamp\s*:\s*([+-]?\d+\.\d+)\s*dB\s*$", re.IGNORECASE
+)
+# Cualquier línea `Preamp:` (aunque no sea del formato de la app): sirve para
+# detectar un preamp externo al deshacer (ESPECIFICACION 5.3).
+_RE_PREAMP_CUALQUIERA = re.compile(r"^\s*Preamp\s*:", re.IGNORECASE)
+# GUID de dispositivo de Windows, con o sin llaves (M1, ESPECIFICACION 5.1).
+_RE_GUID = re.compile(
+    r"^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$"
+)
 
 _PLANO = "Plano.txt"
 
@@ -180,6 +192,37 @@ def _archivo_desde_include(texto: str) -> str | None:
     return None
 
 
+def _preamp_del_respaldo(texto: str) -> tuple[str, float | None]:
+    """Clasifica el `Preamp:` de un `config.txt` restaurado (ESPECIFICACION 5.3).
+
+    Devuelve `(clase, valor)`:
+
+    - `("ausente", None)`: el respaldo no trae ninguna línea `Preamp:`.
+    - `("propio", valor)`: el valor está en el rango que escribe la app
+      (+0,5 a +6 en pasos de 0,5); la perilla se restaura con ese valor.
+    - `("externo", None)`: el `Preamp:` no es de la app (fuera de rango, paso
+      distinto de 0,5, formato no reconocido o varias líneas): la perilla va a
+      0 y el estado se marca como configuración ajena.
+    """
+    lineas = [
+        linea.split("#", 1)[0]
+        for linea in texto.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    ]
+    preamps = [ln for ln in lineas if _RE_PREAMP_CUALQUIERA.match(ln)]
+    if not preamps:
+        return "ausente", None
+    if len(preamps) > 1:
+        return "externo", None
+    m = _RE_PREAMP_ESTRICTO.match(preamps[0])
+    if m is None:
+        return "externo", None
+    valor = float(m.group(1))
+    doble = valor * 2
+    if 0.5 <= valor <= 6.0 and abs(doble - round(doble)) < 1e-9:
+        return "propio", valor
+    return "externo", None
+
+
 def _aviso_externo(rutas, estado: dict, forzar: bool):
     """Resultado de confirmación si el config cambió por fuera; None si no."""
     if forzar:
@@ -193,6 +236,49 @@ def _aviso_externo(rutas, estado: dict, forzar: bool):
             {"motivo": "config_modificado"},
         )
     return None
+
+
+def _guid_salida(estado: dict) -> str | None:
+    """GUID de la salida elegida, con llaves `{…}`, o None si no hay salida válida.
+
+    `estado["salida"]` puede ser una cadena GUID (lo que la app guarda hoy) o un
+    objeto con clave `guid` (ESPECIFICACION 5.2). Un GUID mal formado nunca
+    casaría con ningún dispositivo de APO, así que no se escribe la línea y el
+    EQ queda global (ESPECIFICACION 5.1).
+    """
+    salida = estado.get("salida")
+    if isinstance(salida, dict):
+        salida = salida.get("guid")
+    if not isinstance(salida, str):
+        return None
+    guid = salida.strip()
+    if not _RE_GUID.match(guid):
+        return None
+    if not guid.startswith("{"):
+        guid = "{" + guid + "}"
+    return guid
+
+
+def _contenido_config(estado: dict, archivo: str) -> str:
+    """Contenido exacto a escribir en `config.txt` (ESPECIFICACION 5.1).
+
+    Orden: `Device:` (solo si hay salida elegida con GUID válido), `Preamp:`
+    (solo si hay volumen extra > 0) e `Include:`. Nada más, sin comentarios y
+    con saltos de línea `\n`.
+    """
+    lineas = []
+    guid = _guid_salida(estado)
+    if guid is not None:
+        lineas.append(f"Device: {guid}")
+    volumen = estado.get("volumen_extra_db")
+    if (
+        isinstance(volumen, (int, float))
+        and not isinstance(volumen, bool)
+        and volumen > 0
+    ):
+        lineas.append(f"Preamp: +{float(volumen):.1f} dB")
+    lineas.append(f"Include: wzswitch\\{archivo}")
+    return "\n".join(lineas) + "\n"
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +321,7 @@ def aplicar_perfil_a_config(rutas, estado: dict, archivo: str, forzar: bool = Fa
             f"No se encontró config.txt de Equalizer APO en {config}."
         )
 
-    contenido = f"Include: wzswitch\\{archivo}\n"
+    contenido = _contenido_config(estado, archivo)
     try:
         contenido_actual = config.read_bytes()
     except OSError as exc:
@@ -359,22 +445,37 @@ def deshacer(rutas, estado: dict, forzar: bool = False):
     texto = datos.decode("utf-8", errors="replace")
     estado["hash_config"] = sha256_bytes(datos)
     archivo = _archivo_desde_include(texto)
-    if archivo:
-        estado["perfil_activo"] = archivo
-        estado["eq_encendido"] = archivo != _PLANO
-        if archivo != _PLANO:
-            estado["ultimo_perfil"] = archivo
-    else:
+    clase_preamp, valor_preamp = _preamp_del_respaldo(texto)
+    externo = clase_preamp == "externo"
+    if externo:
+        # Un `Preamp:` que la app no escribiría indica una configuración ajena:
+        # el archivo se restaura tal cual, la perilla va a 0 y el estado queda
+        # como "no nuestro" (ESPECIFICACION 5.3).
         estado["perfil_activo"] = None
         estado["eq_encendido"] = False
+        estado["volumen_extra_db"] = 0.0
+    else:
+        estado["volumen_extra_db"] = valor_preamp if valor_preamp is not None else 0.0
+        if archivo:
+            estado["perfil_activo"] = archivo
+            estado["eq_encendido"] = archivo != _PLANO
+            if archivo != _PLANO:
+                estado["ultimo_perfil"] = archivo
+        else:
+            estado["perfil_activo"] = None
+            estado["eq_encendido"] = False
     guardar_estado(rutas, estado)
 
-    mensaje = "Cambio deshecho."
+    if externo:
+        mensaje = "Configuración anterior restaurada."
+    else:
+        mensaje = "Cambio deshecho."
     if omitidos:
         mensaje += (
             f" Se omitieron {omitidos} respaldo(s) que apuntaban a perfiles "
             "inexistentes."
         )
     return resultado_ok(
-        mensaje, {"deshizo": True, "perfil": archivo, "omitidos": omitidos}
+        mensaje,
+        {"deshizo": True, "perfil": archivo, "omitidos": omitidos, "externo": externo},
     )

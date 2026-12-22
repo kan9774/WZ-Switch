@@ -233,6 +233,33 @@ QLabel#lineaEstado[tipo="ok"]    { color: #49c46b; }
 QLabel#lineaEstado[tipo="aviso"] { color: #ffb020; }
 QLabel#lineaEstado[tipo="error"] { color: #ff5f5f; }
 
+/* ---- Volumen extra (M9) ---- */
+QLabel#valorVolumen {
+    font-size: 15px;
+    font-weight: 700;
+}
+QLabel#valorVolumen[tono="acento"] { color: #ff5a36; }
+QLabel#valorVolumen[tono="ambar"]  { color: #ffb020; }
+QLabel#valorVolumen[tono="rojo"]   { color: #ff5f5f; }
+
+QLabel#avisoVolumen {
+    font-size: 12px;
+}
+QLabel#avisoVolumen[tono="acento"] { color: #a0a0ab; }
+QLabel#avisoVolumen[tono="ambar"]  { color: #ffb020; }
+QLabel#avisoVolumen[tono="rojo"]   { color: #ff5f5f; }
+
+QPushButton#btnVolumenMenos,
+QPushButton#btnVolumenMas {
+    font-size: 17px;
+    font-weight: 700;
+    padding: 4px 0;
+}
+QPushButton#btnVolumenCero {
+    font-size: 12px;
+    padding: 4px 10px;
+}
+
 /* ---- Scroll ---- */
 QScrollArea {
     background-color: transparent;

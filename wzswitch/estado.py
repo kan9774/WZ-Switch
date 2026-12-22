@@ -8,11 +8,26 @@ ESTADO_DEFECTOS = {
     "ultimo_perfil": "Juego.txt",
     "eq_encendido": False,
     "salida": None,
+    "volumen_extra_db": 0.0,
     "hash_config": None,
     "primer_uso_completo": False,
     "version_apo_configurada": None,
     "reinicio_pendiente": False,
 }
+
+# M9 (ESPEC. 5.2 / 15): volumen extra global, 0..+6 dB en pasos de 0,5.
+VOLUMEN_MAX_DB = 6.0
+VOLUMEN_PASO_DB = 0.5
+
+
+def volumen_es_valido(valor) -> bool:
+    """True si `valor` es un volumen extra usable (0..6, múltiplo de 0,5)."""
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return False
+    if not (0 <= valor <= VOLUMEN_MAX_DB):
+        return False
+    doble = valor * 2
+    return abs(doble - round(doble)) < 1e-9
 
 
 def cargar_estado(rutas) -> dict:
@@ -23,6 +38,10 @@ def cargar_estado(rutas) -> dict:
         for clave in ESTADO_DEFECTOS:
             if clave in leido:
                 estado[clave] = leido[clave]
+    # M9: clave ausente o inválida en un estado viejo -> 0; no se corrompe el
+    # estado por una clave nueva o dañada (ESPEC. 5.2).
+    if not volumen_es_valido(estado.get("volumen_extra_db")):
+        estado["volumen_extra_db"] = 0.0
     return estado
 
 

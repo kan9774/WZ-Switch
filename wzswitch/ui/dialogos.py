@@ -101,6 +101,11 @@ class DialogoImportar(QDialog):
             avisos.append(
                 "Se ignoran filtros que no son PK/LS/HS para el ajuste de volumen."
             )
+        if any("Device:" in str(a) for a in advertencias):
+            avisos.append(
+                "Se quitarán las líneas «Device:» al importar: el perfil no debe "
+                "apuntar a la salida de otra PC."
+            )
         return avisos
 
     def _seccion_volumen(self) -> QVBoxLayout:
@@ -243,3 +248,36 @@ def preguntar_aplicar_ahora(parent, nombre: str) -> bool:
     cuadro.button(QMessageBox.Cancel).setText("No ahora")
     cuadro.setDefaultButton(QMessageBox.Ok)
     return cuadro.exec() == QMessageBox.Ok
+
+
+def preguntar_salida_invalida(parent, mensaje: str) -> str:
+    """La salida guardada ya no está: qué hacer (M1, ESPECIFICACION 5.1).
+
+    Devuelve `"reapuntar"` (usar la salida actual), `"global"` (olvidar la
+    salida elegida) o `"cancelar"`.
+    """
+    cuadro = QMessageBox(parent)
+    cuadro.setIcon(QMessageBox.Warning)
+    cuadro.setWindowTitle("Tus audífonos no están conectados")
+    cuadro.setText(
+        mensaje
+        + " Podés re-apuntar a la salida actual o aplicar el EQ a todas las salidas."
+    )
+    cuadro.setStandardButtons(QMessageBox.NoButton)
+    boton_cancelar = cuadro.addButton("Cancelar", QMessageBox.RejectRole)
+    boton_global = cuadro.addButton("Aplicar global", QMessageBox.DestructiveRole)
+    boton_reapuntar = cuadro.addButton(
+        "Re-apuntar a la salida actual", QMessageBox.AcceptRole
+    )
+    cuadro.setDefaultButton(boton_reapuntar)
+    boton_reapuntar.clicked.connect(cuadro.accept)
+    boton_global.clicked.connect(cuadro.accept)
+    boton_cancelar.clicked.connect(cuadro.reject)
+    if cuadro.exec() != QMessageBox.Accepted:
+        return "cancelar"
+    elegido = cuadro.clickedButton()
+    if elegido is boton_global:
+        return "global"
+    if elegido is boton_reapuntar:
+        return "reapuntar"
+    return "cancelar"

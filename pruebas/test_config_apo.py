@@ -285,3 +285,233 @@ def test_fallo_total_deja_config_y_estado_intactos(rutas, monkeypatch):
     estado = cargar_estado(rutas)
     assert estado["perfil_activo"] is None
     assert estado["hash_config"] is None
+
+# --- M1/M9: líneas Device: y Preamp: (ESPECIFICACION 5.1) ---
+
+_GUID = "{311b1dea-3c4b-478d-98ff-0d9e6ac03184}"
+
+
+def _estado_con(rutas, **cambios):
+    estado = cargar_estado(rutas)
+    estado.update(cambios)
+    return estado
+
+
+def test_con_salida_escribe_linea_device(rutas):
+    estado = _estado_con(rutas, salida=_GUID)
+    resultado = config_apo.aplicar_perfil_a_config(rutas, estado, "Juego.txt")
+    assert resultado.ok
+    assert _leer_config(rutas) == (
+        f"Device: {_GUID}\nInclude: wzswitch\\Juego.txt\n"
+    )
+
+
+def test_salida_sin_llaves_se_normaliza_con_llaves(rutas):
+    estado = _estado_con(rutas, salida=_GUID.strip("{}"))
+    config_apo.aplicar_perfil_a_config(rutas, estado, "Juego.txt")
+    assert _leer_config(rutas) == (
+        f"Device: {_GUID}\nInclude: wzswitch\\Juego.txt\n"
+    )
+
+
+def test_salida_como_objeto_con_guid(rutas):
+    estado = _estado_con(rutas, salida={"guid": _GUID, "nombre": "Auriculares"})
+    config_apo.aplicar_perfil_a_config(rutas, estado, "Juego.txt")
+    assert _leer_config(rutas) == (
+        f"Device: {_GUID}\nInclude: wzswitch\\Juego.txt\n"
+    )
+
+
+def test_guid_invalido_no_escribe_linea_device(rutas):
+    estado = _estado_con(rutas, salida="no-es-un-guid")
+    config_apo.aplicar_perfil_a_config(rutas, estado, "Juego.txt")
+    assert _leer_config(rutas) == "Include: wzswitch\\Juego.txt\n"
+
+
+def test_con_volumen_escribe_preamp_antes_del_include(rutas):
+    estado = _estado_con(rutas, volumen_extra_db=3.5)
+    config_apo.aplicar_perfil_a_config(rutas, estado, "Juego.txt")
+    assert _leer_config(rutas) == (
+        "Preamp: +3.5 dB\nInclude: wzswitch\\Juego.txt\n"
+    )
+
+
+def test_volumen_entero_se_escribe_con_un_decimal(rutas):
+    estado = _estado_con(rutas, volumen_extra_db=3)
+    config_apo.aplicar_perfil_a_config(rutas, estado, "Juego.txt")
+    assert _leer_config(rutas) == (
+        "Preamp: +3.0 dB\nInclude: wzswitch\\Juego.txt\n"
+    )
+
+
+def test_volumen_cero_no_escribe_preamp(rutas):
+    estado = _estado_con(rutas, volumen_extra_db=0)
+    config_apo.aplicar_perfil_a_config(rutas, estado, "Juego.txt")
+    assert _leer_config(rutas) == "Include: wzswitch\\Juego.txt\n"
+
+
+def test_orden_completo_device_preamp_include(rutas):
+    estado = _estado_con(rutas, salida=_GUID, volumen_extra_db=0.5)
+    config_apo.aplicar_perfil_a_config(rutas, estado, "Musica.txt")
+    assert _leer_config(rutas) == (
+        f"Device: {_GUID}\nPreamp: +0.5 dB\nInclude: wzswitch\\Musica.txt\n"
+    )
+
+
+def test_cambio_de_volumen_reescribe_y_respalda(rutas):
+    config_apo.aplicar_perfil_a_config(
+        rutas, _estado_con(rutas, volumen_extra_db=0), "Juego.txt"
+    )
+    assert len(_fechados(rutas)) == 1
+
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, _estado_con(rutas, volumen_extra_db=2.5), "Juego.txt"
+    )
+    assert resultado.ok
+    assert resultado.datos["cambio"] is True
+    assert len(_fechados(rutas)) == 2
+    assert _leer_config(rutas) == (
+        "Preamp: +2.5 dB\nInclude: wzswitch\\Juego.txt\n"
+    )
+
+
+def test_cambio_de_salida_reescribe_aunque_el_perfil_igal(rutas):
+    config_apo.aplicar_perfil_a_config(rutas, _estado_con(rutas, salida=None), "Juego.txt")
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, _estado_con(rutas, salida=_GUID), "Juego.txt"
+    )
+    assert resultado.ok
+    assert resultado.datos["cambio"] is True
+    assert _leer_config(rutas).startswith(f"Device: {_GUID}\n")
+
+
+def test_no_op_mismo_perfil_misma_salida_mismo_volumen(rutas):
+    primera = _estado_con(rutas, salida=_GUID, volumen_extra_db=1.5)
+    config_apo.aplicar_perfil_a_config(rutas, primera, "Juego.txt")
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, _estado_con(rutas, salida=_GUID, volumen_extra_db=1.5), "Juego.txt"
+    )
+    assert resultado.ok
+    assert resultado.datos["cambio"] is False
+    assert len(_fechados(rutas)) == 1  # no se crea respaldo extra
+
+
+def test_plano_con_volumen_mantiene_preamp(rutas):
+    estado = _estado_con(rutas, volumen_extra_db=1.0)
+    config_apo.aplicar_perfil_a_config(rutas, estado, "Plano.txt")
+    assert _leer_config(rutas) == (
+        "Preamp: +1.0 dB\nInclude: wzswitch\\Plano.txt\n"
+    )
+    nuevo = cargar_estado(rutas)
+    assert nuevo["eq_encendido"] is False
+
+
+# --- M9: deshacer reconoce Preamp: (ESPECIFICACION 5.3) ---
+
+
+def _poner_respaldo(rutas, nombre, texto):
+    carpeta = Path(rutas.backups_dir)
+    carpeta.mkdir(parents=True, exist_ok=True)
+    (carpeta / nombre).write_text(texto, encoding="utf-8")
+
+
+_RESPALDO = "config_20260101_120000_000.txt"
+
+
+def test_deshacer_restaura_perilla_desde_preamp_en_rango(rutas):
+    _poner_respaldo(
+        rutas, _RESPALDO, "Preamp: +3.5 dB\nInclude: wzswitch\\Juego.txt\n"
+    )
+    estado = cargar_estado(rutas)
+    estado["volumen_extra_db"] = 0  # la perilla actual no se conserva a la fuerza
+
+    resultado = config_apo.deshacer(rutas, estado)
+    assert resultado.ok
+    assert resultado.datos["deshizo"] is True
+    assert _leer_config(rutas) == "Preamp: +3.5 dB\nInclude: wzswitch\\Juego.txt\n"
+
+    nuevo = cargar_estado(rutas)
+    assert nuevo["volumen_extra_db"] == 3.5
+    assert nuevo["perfil_activo"] == "Juego.txt"
+    assert nuevo["eq_encendido"] is True
+
+
+def test_deshacer_sin_preamp_en_respaldos_deja_perilla_en_cero(rutas):
+    _poner_respaldo(rutas, _RESPALDO, "Include: wzswitch\\Juego.txt\n")
+    estado = cargar_estado(rutas)
+    estado["volumen_extra_db"] = 2.5
+
+    resultado = config_apo.deshacer(rutas, estado)
+    assert resultado.ok
+    nuevo = cargar_estado(rutas)
+    assert nuevo["volumen_extra_db"] == 0
+    assert nuevo["perfil_activo"] == "Juego.txt"
+
+
+def test_deshacer_preamp_externo_fuera_de_rango(rutas):
+    _poner_respaldo(
+        rutas, _RESPALDO, "Preamp: +7 dB\nInclude: wzswitch\\Juego.txt\n"
+    )
+    resultado = config_apo.deshacer(rutas, cargar_estado(rutas))
+    assert resultado.ok
+    # el archivo se restaura tal cual…
+    assert _leer_config(rutas) == "Preamp: +7 dB\nInclude: wzswitch\\Juego.txt\n"
+    # …pero el estado queda como configuración ajena y la perilla en 0.
+    assert resultado.datos.get("externo") is True
+    assert "Configuración anterior restaurada" in resultado.mensaje
+
+    nuevo = cargar_estado(rutas)
+    assert nuevo["volumen_extra_db"] == 0
+    assert nuevo["perfil_activo"] is None
+    assert nuevo["eq_encendido"] is False
+
+
+@pytest.mark.parametrize("preamp", ["Preamp: +3.2 dB", "Preamp: -3 dB", "Preamp: 3,5 dB", "Preamp: +0.0 dB"])
+def test_deshacer_preamp_fuera_de_pasos_o_rango_es_externo(rutas, preamp):
+    _poner_respaldo(
+        rutas, _RESPALDO, f"{preamp}\nInclude: wzswitch\\Juego.txt\n"
+    )
+    resultado = config_apo.deshacer(rutas, cargar_estado(rutas))
+    assert resultado.ok
+    assert resultado.datos.get("externo") is True
+    nuevo = cargar_estado(rutas)
+    assert nuevo["volumen_extra_db"] == 0
+    assert nuevo["perfil_activo"] is None
+    assert nuevo["eq_encendido"] is False
+
+
+def test_deshacer_varios_preamp_es_externo(rutas):
+    _poner_respaldo(
+        rutas, _RESPALDO, "Preamp: +1.0 dB\nPreamp: +2.0 dB\nInclude: wzswitch\\Juego.txt\n"
+    )
+    resultado = config_apo.deshacer(rutas, cargar_estado(rutas))
+    assert resultado.ok
+    assert resultado.datos.get("externo") is True
+
+
+def test_deshacer_respaldo_con_device_y_preamp(rutas):
+    _poner_respaldo(
+        rutas,
+        _RESPALDO,
+        f"Device: {_GUID}\nPreamp: +1.5 dB\nInclude: wzswitch\\Juego.txt\n",
+    )
+    resultado = config_apo.deshacer(rutas, cargar_estado(rutas))
+    assert resultado.ok
+    assert _leer_config(rutas) == (
+        f"Device: {_GUID}\nPreamp: +1.5 dB\nInclude: wzswitch\\Juego.txt\n"
+    )
+    nuevo = cargar_estado(rutas)
+    assert nuevo["volumen_extra_db"] == 1.5
+    assert nuevo["perfil_activo"] == "Juego.txt"
+
+
+def test_deshacer_preamp_plano_mantiene_inferencia(rutas):
+    _poner_respaldo(
+        rutas, _RESPALDO, "Preamp: +2.0 dB\nInclude: wzswitch\\Plano.txt\n"
+    )
+    resultado = config_apo.deshacer(rutas, cargar_estado(rutas))
+    assert resultado.ok
+    nuevo = cargar_estado(rutas)
+    assert nuevo["volumen_extra_db"] == 2.0
+    assert nuevo["perfil_activo"] == "Plano.txt"
+    assert nuevo["eq_encendido"] is False

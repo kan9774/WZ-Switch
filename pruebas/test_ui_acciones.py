@@ -597,6 +597,27 @@ def test_dialogo_importar_mantener_volumen(app_qt, rutas_tmp, datos_dir):
         d.deleteLater()
 
 
+def test_dialogo_importar_avisa_device(app_qt):
+    d = dialogos.DialogoImportar(
+        None,
+        {
+            "nombre_original": "con_device",
+            "filtros_validos": 1,
+            "propuesta": None,
+            "preamp_actual": None,
+            "advertencias": [
+                "Se quitó la línea «Device:» (la línea 1) al importar: un perfil "
+                "no debe apuntar a la salida de otra PC."
+            ],
+        },
+    )
+    try:
+        textos = [etiqueta.text() for etiqueta in d.findChildren(QLabel)]
+        assert any("Device:" in t for t in textos)
+    finally:
+        d.deleteLater()
+
+
 def test_dialogo_importar_sin_propuesta(app_qt):
     d = dialogos.DialogoImportar(
         None,

@@ -14,6 +14,17 @@ CORTES_SOLOS = (
     "Filter 2: ON PK Fc 10000 Hz Gain -3 dB Q 1.41\n"
 )
 
+# Perfil típico de APO real: `Device:` de otra PC y `Channel: all`.
+CON_DEVICE_Y_CHANNEL = (
+    "Device: {11111111-2222-3333-4444-555555555555}\n"
+    "Channel: all\n"
+    "Filter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41\n"
+)
+
+# Preset real del repo viejo: no está en este proyecto; la prueba se salta
+# hasta que el usuario lo aporte (no se reconstruye).
+WARZONE_PASSI = Path(__file__).resolve().parent / "datos" / "warzone_passi.txt"
+
 
 def _perfil(rutas, nombre):
     return (Path(rutas.perfiles_dir) / nombre).read_text(encoding="utf-8")
@@ -120,6 +131,73 @@ def test_importar_lsc_hsc(rutas_tmp, datos_dir):
     contenido = _perfil(rutas_tmp, "lsc_hsc.txt")
     assert "LSC" in contenido
     assert "HSC" in contenido
+
+
+def test_importar_channel_all_y_quita_device(rutas_tmp, tmp_path):
+    origen = tmp_path / "con_device.txt"
+    origen.write_text(CON_DEVICE_Y_CHANNEL, encoding="utf-8")
+
+    resultado = importar_mod.importar_perfil(rutas_tmp, origen, preamp="mantener")
+    assert resultado.ok
+    contenido = _perfil(rutas_tmp, "con_device.txt")
+    assert "Device:" not in contenido
+    assert "Channel: all" in contenido
+    assert "Filter 1: ON PK" in contenido
+    # Se avisa al usuario (datos y mensaje) y el archivo original no se toca.
+    assert resultado.datos["advertencias"]
+    assert "Device:" in resultado.datos["advertencias"][0]
+    assert "Device:" in resultado.mensaje
+    assert origen.read_text(encoding="utf-8") == CON_DEVICE_Y_CHANNEL
+
+
+def test_importar_varias_lineas_device_avisa_cantidad(rutas_tmp, tmp_path):
+    origen = tmp_path / "dos_device.txt"
+    origen.write_text(
+        "Device: {11111111-2222-3333-4444-555555555555}\n"
+        "Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.41\n"
+        "Device: {AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}\n",
+        encoding="utf-8",
+    )
+    resultado = importar_mod.importar_perfil(rutas_tmp, origen, preamp="mantener")
+    assert resultado.ok
+    assert "Device:" not in _perfil(rutas_tmp, "dos_device.txt")
+    aviso = resultado.datos["advertencias"][0]
+    assert "2 líneas" in aviso
+    assert "1, 3" in aviso
+
+
+def test_importar_channel_no_soportado_rechaza_con_linea(rutas_tmp, tmp_path):
+    origen = tmp_path / "canal_l.txt"
+    origen.write_text(
+        "Filter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41\n"
+        "Channel: L\n",
+        encoding="utf-8",
+    )
+    resultado = importar_mod.importar_perfil(rutas_tmp, origen, preamp="mantener")
+    assert not resultado.ok
+    assert resultado.codigo == "validacion"
+    assert "línea 2" in resultado.mensaje
+    assert "Channel: L" in resultado.mensaje
+    assert "Channel: all" in resultado.mensaje
+    assert not (Path(rutas_tmp.perfiles_dir) / "canal_l.txt").exists()
+
+
+def test_previsualizar_incluye_aviso_device(rutas_tmp, tmp_path):
+    origen = tmp_path / "con_device.txt"
+    origen.write_text(CON_DEVICE_Y_CHANNEL, encoding="utf-8")
+    resultado = importar_mod.previsualizar_importacion(rutas_tmp, origen)
+    assert resultado.ok
+    assert any("Device:" in a for a in resultado.datos["advertencias"])
+
+
+@pytest.mark.skipif(
+    not WARZONE_PASSI.exists(), reason="falta warzone_passi.txt (no se reconstruye)"
+)
+def test_warzone_passi_preamp_menos_5_9(rutas_tmp):
+    # Aceptación de M5: el preset real importa y el preamp calculado da -5.9 dB.
+    resultado = importar_mod.previsualizar_importacion(rutas_tmp, WARZONE_PASSI)
+    assert resultado.ok
+    assert resultado.datos["necesario"] == pytest.approx(-5.9, abs=0.05)
 
 
 def test_importar_sin_filtros_validos_rechaza(rutas_tmp, datos_dir):

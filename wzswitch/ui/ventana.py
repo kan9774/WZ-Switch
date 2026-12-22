@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 from .. import instalacion, servicio
 from . import dialogos
 from .asistente import AsistenteConfiguracion
-from .widgets import PastillaEstado, SwitchEQ, TarjetaPerfil
+from .widgets import ControlVolumen, PastillaEstado, SwitchEQ, TarjetaPerfil
 
 _PLANO = "Plano.txt"
 _INTERVALO_ESTADO_MS = 4000
@@ -201,6 +201,16 @@ class Ventana(QMainWindow):
         fila.addWidget(lbl_switch)
         fila.addWidget(self._switch, 0, Qt.AlignVCenter)
         layout.addLayout(fila)
+
+        fila_volumen = QHBoxLayout()
+        fila_volumen.setSpacing(10)
+        lbl_volumen = QLabel("Volumen extra")
+        lbl_volumen.setObjectName("etiquetaCampo")
+        self._control_volumen = ControlVolumen()
+        self._control_volumen.valor_comprometido.connect(self._al_comprometer_volumen)
+        fila_volumen.addWidget(lbl_volumen)
+        fila_volumen.addWidget(self._control_volumen, 1)
+        layout.addLayout(fila_volumen)
 
         area = QScrollArea()
         area.setFrameShape(QScrollArea.NoFrame)
@@ -506,6 +516,8 @@ class Ventana(QMainWindow):
         self._switch.setChecked(bool(estado.get("eq_encendido")))
         self._switch.blockSignals(False)
 
+        self._control_volumen.set_valor(estado.get("volumen_extra_db") or 0)
+
         self._combo_salidas.blockSignals(False)
         self._mostrar_estado_general()
         guia = estado.get("salida")
@@ -700,18 +712,57 @@ class Ventana(QMainWindow):
         for tarjeta in self._tarjetas.values():
             tarjeta.setEnabled(habilitadas)
 
+    def _resolver_salida_invalida(self, resultado) -> bool:
+        """Ofrece re-apuntar o aplicar global ante `salida_invalida` (M1).
+
+        Devuelve True si la situación quedó resuelta y se puede reintentar.
+        """
+        opcion = dialogos.preguntar_salida_invalida(self, resultado.mensaje)
+        if opcion == "reapuntar":
+            nuevo = servicio.reapuntar_salida(self._rutas)
+        elif opcion == "global":
+            nuevo = servicio.olvidar_salida(self._rutas)
+        else:
+            return False
+        if not nuevo.ok:
+            self.mostrar_estado(nuevo.mensaje or "No se pudo cambiar la salida.", "error")
+            return False
+        return True
+
+    def _con_confirmaciones(self, repetir):
+        """Ejecuta `repetir(forzar)` resolviendo las confirmaciones pendientes.
+
+        - `salida_invalida` (M1): diálogo para re-apuntar o aplicar global, y
+          se reintenta.
+        - `config_modificado`: aviso de 5.1; si el usuario acepta, se reintenta
+          con `forzar=True`.
+
+        Devuelve el último `Resultado` (ok, error o confirmación cancelada).
+        """
+        forzar = False
+        while True:
+            resultado = repetir(forzar)
+            if resultado.codigo != "requiere_confirmacion":
+                return resultado
+            motivo = (resultado.datos or {}).get("motivo")
+            if motivo == "salida_invalida":
+                if not self._resolver_salida_invalida(resultado):
+                    return resultado
+                forzar = False
+                continue
+            if not dialogos.confirmar_modificacion_externa(self, resultado.mensaje):
+                return resultado
+            forzar = True
+
     def _aplicar_con_confirmacion(self, archivo, mensaje_ok=None) -> bool:
-        """Aplica `archivo`; ante `config.txt` modificado avisa y reintenta.
+        """Aplica `archivo`; ante confirmaciones avisa y reintenta.
 
         Devuelve True si el perfil quedó aplicado. Todas las acciones que
         escriben `config.txt` pasan por este helper (ESPECIFICACION 10).
         """
-        resultado = servicio.aplicar_perfil(self._rutas, archivo)
-        if resultado.codigo == "requiere_confirmacion":
-            if not dialogos.confirmar_modificacion_externa(self, resultado.mensaje):
-                self.refrescar()
-                return False
-            resultado = servicio.aplicar_perfil(self._rutas, archivo, forzar=True)
+        resultado = self._con_confirmaciones(
+            lambda forzar: servicio.aplicar_perfil(self._rutas, archivo, forzar=forzar)
+        )
         if resultado.ok:
             self.refrescar()
             if mensaje_ok is None:
@@ -723,6 +774,25 @@ class Ventana(QMainWindow):
             resultado.mensaje or "No se pudo aplicar el perfil.", "error"
         )
         return False
+
+    def _al_comprometer_volumen(self, valor):
+        """Escribe el volumen extra al soltar/tras la pausa (M9, nunca al arrastrar)."""
+        if self._operando:
+            return
+        self._operando = True
+        try:
+            resultado = self._con_confirmaciones(
+                lambda forzar: servicio.volumen(self._rutas, valor, forzar=forzar)
+            )
+            self.refrescar()
+            if resultado.ok:
+                self.mostrar_estado(f"Volumen extra: +{float(valor):.1f} dB", "ok")
+            else:
+                self.mostrar_estado(
+                    resultado.mensaje or "No se pudo cambiar el volumen.", "error"
+                )
+        finally:
+            self._operando = False
 
     def _mensaje_aplicado(self, archivo) -> str:
         """«Perfil «X» aplicado» y, si se conoce, la salida actual."""

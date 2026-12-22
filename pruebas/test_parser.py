@@ -1,6 +1,10 @@
 """Pruebas del parser de perfiles (ESPECIFICACION 3.1)."""
 
-from wzswitch.perfiles import mensaje_preamp_con_coma, parsear_texto
+from wzswitch.perfiles import (
+    mensaje_channel_no_soportado,
+    mensaje_preamp_con_coma,
+    parsear_texto,
+)
 
 
 def test_autoeq_con_numero_de_filtro():
@@ -64,6 +68,48 @@ def test_preamp_con_coma_decimal_se_rechaza():
     assert len(perfil.filtros) == 1  # el filtro sigue siendo válido
     # la línea con coma queda como directiva desconocida
     assert any("Preamp" in texto for _, texto in perfil.directivas_desconocidas)
+
+
+def test_channel_all_es_directiva_neutra():
+    # ESPECIFICACION 3.1: `Channel: all` no cuenta como filtro ni suma al preamp.
+    perfil = parsear_texto(
+        "Channel: all\n"
+        "Filter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41\n"
+    )
+    assert perfil.directivas_desconocidas == []
+    assert perfil.lineas_invalidas == []
+    assert len(perfil.filtros) == 1
+    assert perfil.preamp is None
+
+
+def test_channel_all_minusculas_y_con_espacios():
+    perfil = parsear_texto("channel:   ALL\n")
+    assert perfil.directivas_desconocidas == []
+
+
+def test_channel_distinto_de_all_queda_como_desconocido():
+    perfil = parsear_texto(
+        "Filter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41\n"
+        "Channel: L\n"
+    )
+    assert len(perfil.filtros) == 1
+    assert [n for n, _ in perfil.directivas_desconocidas] == [2]
+
+
+def test_mensaje_channel_no_soportado_indica_la_linea():
+    perfil = parsear_texto(
+        "Channel: all\n"
+        "Channel: R\n"
+    )
+    mensaje = mensaje_channel_no_soportado(perfil.directivas_desconocidas)
+    assert mensaje
+    assert "línea 2" in mensaje
+    assert "Channel: all" in mensaje
+
+
+def test_mensaje_channel_no_soportado_none_si_todo_es_all():
+    perfil = parsear_texto("Channel: all\n")
+    assert mensaje_channel_no_soportado(perfil.directivas_desconocidas) is None
 
 
 def test_lineas_invalidas_con_numero_de_linea():

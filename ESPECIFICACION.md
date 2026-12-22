@@ -210,13 +210,20 @@ D:\WZ Audio Gral\
   - Otros tipos reconocidos de APO (`LP`, `LPQ`, `HP`, `HPQ`, `BP`, `NO`):
     cuentan como línea de filtro válida si tienen `Fc` numérico, pero **no**
     entran en el cálculo del preamp y generan una advertencia.
+- `Channel:` → `^\s*Channel\s*:\s*(.*)$` (sin distinguir mayúsculas).
+  - `Channel: all` es una directiva **neutra**: no suma al preamp, no cuenta
+    como filtro y no genera advertencia.
+  - Cualquier otro valor (`Channel: L`, `Channel: R`, ...) queda en
+    `directivas_desconocidas` y la importación lo rechaza con un mensaje
+    claro que indica el número de línea (ver sección 4): un perfil por canal
+    haría mal el cálculo del preamp.
 - Números con punto decimal, `Fc > 0`, `Q > 0`; valores fuera de rango
   razonable (Fc > 24000, |Gain| > 24) son inválidos.
 - El parser devuelve, por archivo: `preamp` (float o `None`), `filtros`
   (lista con `indice`, `activo`, `tipo`, `fc`, `gain`, `q`, `linea`,
   `numero_linea`), `lineas_invalidas` (con número de línea y texto) y
   `directivas_desconocidas` (cualquier línea no vacía que no sea comentario,
-  `Preamp:` ni `Filter:`).
+  `Preamp:`, `Filter:` ni `Channel: all`).
 
 ### 3.2 Preamp automático
 
@@ -348,9 +355,15 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
    - Debe tener **al menos un `Filter:` activo (`ON`) con sintaxis válida**
      (`PK`/`LS`/`HS`/`LP`/`LPQ`/`HP`/`HPQ`/`BP`/`NO`). Si no, rechazar con
      mensaje claro y número de línea del primer error.
-   - `directivas_desconocidas` (líneas que no son comentario, `Preamp:` ni
-     `Filter:`) → **rechazar**: "No parece un perfil de Equalizer APO o AutoEq
-     (línea N: ...)".
+   - `directivas_desconocidas` (líneas que no son comentario, `Preamp:`,
+     `Filter:` ni `Channel: all`) → **rechazar**: "No parece un perfil de
+     Equalizer APO o AutoEq (línea N: ...)". Excepción: un `Channel:` con valor
+     distinto de `all` se rechaza con un mensaje específico que indica la línea
+     ("Canal no soportado en la línea N: «Channel: L». WZ Switch solo acepta
+     «Channel: all»."), no con el mensaje genérico.
+   - Las líneas `Device:` se **quitan** al importar y se avisa al usuario (UI y
+     CLI): un GUID de otra PC dejaría el perfil mudo. El archivo original no se
+     modifica; el perfil importado se escribe sin esas líneas.
    - Líneas `Filter:` inválidas: se informan como advertencia y se ignoran; si
      no queda ningún filtro válido, rechazar.
    - El archivo puede no traer `Preamp:`.
@@ -366,8 +379,9 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
    `Perfil importado.txt`). Si ya existe en `perfiles_dir`, agregar ` (2)`,
    ` (3)`, etc. **Nunca sobrescribir**.
 4. **Contenido**: copiar el archivo tal cual, salvo que se acepte el preamp
-   (reemplazar/insertar la línea `Preamp:`). Codificación de salida: UTF-8 sin
-   BOM; saltos de línea `\n`.
+   (reemplazar/insertar la línea `Preamp:`) y salvo las líneas `Device:`, que
+   se quitan (paso 1). Codificación de salida: UTF-8 sin BOM; saltos de línea
+   `\n`.
 5. **Metadatos**: el diálogo de importación pide opcionalmente "¿Para qué
    audífonos es? (opcional)", precargado con el nombre del archivo sin `.txt`
    (el usuario lo puede borrar o cambiar). Se guarda en `modelo`. Categoría
@@ -384,14 +398,20 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
 
 - Al aplicar el perfil `X.txt`: `config.txt` contiene, en este orden y con
   salto de línea `\n` (UTF-8 sin BOM), nada más (ni comentarios):
-  1. `Preamp: +X.X dB` — **solo si** `estado.volumen_extra_db > 0` (M9, sección
-     15). Un decimal siempre con signo `+` (ej. `Preamp: +3.5 dB`). Con M1
-     implementado, el orden completo es `Device:`, `Preamp:`, `Include:`.
-  2. `Include: wzswitch\X.txt`
+  1. `Device: {<guid>}` — **solo si** `estado.salida` tiene GUID (M1, sección
+     13). El GUID se escribe con llaves `{…}`; si el GUID guardado no las
+     tiene, se les agregan antes de escribir (un GUID sin llaves nunca
+     casaría con el dispositivo). Con `estado.salida` ausente o sin GUID no se
+     escribe la línea (EQ global, comportamiento histórico).
+  2. `Preamp: +X.X dB` — **solo si** `estado.volumen_extra_db > 0` (M9,
+     sección 15). Un decimal siempre con signo `+` (ej. `Preamp: +3.5 dB`).
+  3. `Include: wzswitch\X.txt`
 
-  Con `volumen_extra_db == 0` no hay línea `Preamp:` y el contenido queda como
-  siempre: una sola línea `Include:`. Los archivos de perfil **nunca** se
-  modifican: el volumen extra vive solo en `config.txt` y `estado.json`.
+  Con `estado.salida` ausente y `volumen_extra_db == 0` no hay líneas
+  `Device:` ni `Preamp:` y el contenido queda como siempre: una sola línea
+  `Include:`. Los archivos de perfil **nunca** se modifican: el volumen extra
+  vive solo en `config.txt` y `estado.json`, y el `Device:` solo refleja
+  `estado.salida`.
 - Antes de escribir:
   1. Validar que `X.txt` es un nombre simple (sin `\`, `/`, `..`), existe en
      `perfiles_dir`, es `.txt` y tiene al menos un filtro activo válido
@@ -410,13 +430,22 @@ Entrada: ruta de un `.txt` elegido por el usuario (o arrastrado a la ventana).
      bytes actuales de `config.txt`. Si ya hay 50 respaldos con fecha, borrar
      el más viejo. No tocar `config_original.txt` ni `backups\usados\`.
   5. Escribir `config.txt` (temporal en la misma carpeta + `os.replace`).
+- **Salida elegida que ya no existe (M1)**: si `estado.salida` tiene GUID y
+  ese GUID no está en la lista de salidas de Render (la salida se desconectó o
+  cambió de GUID), la operación devuelve `requiere_confirmacion` con
+  `datos["motivo"] = "salida_invalida"` y el GUID problemático; **no se
+  escribe nada**. El usuario puede: (a) re-apuntar la escritura a la salida
+  predeterminada actual, (b) aplicar global (olvidar la salida elegida), o
+  (c) cancelar. Si la enumeración de salidas falla, la escritura **procede
+  igual** (no se bloquea por un fallo al listar).
 - **Sin cambio (no-op)**: si el contenido exacto a escribir (las líneas de
-  arriba, con o sin la línea `Preamp:` de M9) ya es exactamente el contenido
-  actual de `config.txt` (el perfil ya está aplicado y el volumen extra no
-  cambió), **no se reescribe, no se crea respaldo con fecha ni aviso de
-  modificación externa**: se actualiza `estado.json` igual y se devuelve `ok`
-  con mensaje «El perfil «X» ya está aplicado». Esta comprobación va antes que
-  el aviso externo y que los respaldos.
+  arriba, con o sin las líneas `Device:` de M1 y `Preamp:` de M9) ya es
+  exactamente el contenido actual de `config.txt` (el perfil ya está aplicado,
+  la salida no cambió y el volumen extra no cambió), **no se reescribe, no se
+  crea respaldo con fecha ni aviso de modificación externa**: se actualiza
+  `estado.json` igual y se devuelve `ok` con mensaje «El perfil «X» ya está
+  aplicado». Esta comprobación va antes que el aviso externo y que los
+  respaldos.
 - Actualizar `estado.json`: `hash_config` = SHA-256 de los bytes escritos,
   `perfil_activo`, `ultimo_perfil` (si el perfil no es Plano),
   `eq_encendido` (`False` si es Plano), fecha/hora.
@@ -865,8 +894,8 @@ fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
 3. Sin administrador por parte de la app después del primer uso (marcar una
    salida nueva lo hace el usuario en el selector oficial).
 4. Elegir una tarjeta aplica el perfil al instante; `config.txt` lleva el
-   `Include: wzswitch\<archivo>.txt` del perfil, precedido **solo** por
-   `Preamp:` cuando hay volumen extra (M9) y por `Device:` cuando exista M1
+   `Include: wzswitch\<archivo>.txt` del perfil, precedido por `Device:`
+   (cuando hay salida elegida) y por `Preamp:` cuando hay volumen extra (M9)
    (orden completo: `Device:`, `Preamp:`, `Include:`).
 5. Importar un AutoEq/APO válido no pisa ni borra perfiles; propone preamp
    cuando falta o es insuficiente; el importado se puede eliminar con
@@ -958,10 +987,10 @@ fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
 
 ## 15. M9 — Volumen extra (0 a +6 dB)
 
-> Pedido explícito del usuario (17 dic 2026); solo planificación, todavía no se
-> programa. Se implementa **en el mismo bloque de trabajo que M1** (después de
-> T6), porque ambas cambian la generación de `config.txt`; **no cambia el orden
-> del resto** de las mejoras. Ajusta 5.1–5.4, 8.2 y 9.
+> Pedido explícito del usuario (17 dic 2026). Se implementa **en el mismo
+> bloque de trabajo que M1** (después de T6), porque ambas cambian la generación
+> de `config.txt`; **no cambia el orden del resto** de las mejoras. Ajusta
+> 5.1–5.4, 8.2 y 9.
 
 ### 15.1 Comportamiento
 
@@ -970,9 +999,9 @@ fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
   `volumen_extra_db` (5.2). **Los archivos de perfil no se modifican nunca**:
   el ajuste vive solo en `config.txt` y `estado.json`.
 - Generación de `config.txt` (5.1): con valor **> 0**, la línea
-  `Preamp: +X.X dB` va **antes del `Include:`**; con M1 implementado el orden
-  completo es `Device:`, `Preamp:`, `Include:`. Con valor **0**, solo el
-  `Include:`.
+  `Preamp: +X.X dB` va **antes del `Include:`**; el orden completo es
+  `Device:`, `Preamp:`, `Include:` (el `Device:` solo si hay salida elegida).
+  Con valor **0**, solo el `Include:` (más el `Device:` si lo hay).
 - Se aplica **también con el EQ apagado (Plano)** (5.4): al apagar el EQ el
   `Preamp:` se mantiene, para comparar parejo entre perfiles.
 - **Escritura diferida:** se escribe al **soltar la perilla**; con teclado o
@@ -1017,7 +1046,7 @@ registro de Windows ni el audio real**.
 
 - Generación de `config.txt`: con 0 → solo `Include:`; con > 0 → `Preamp:`
   antes del `Include:`; formato `Preamp: +X.X dB` (un decimal, signo `+`).
-  (Cuando exista M1: orden `Device:`, `Preamp:`, `Include:`.)
+  (Orden con salida elegida: `Device:`, `Preamp:`, `Include:`.)
 - No-op: mismo perfil y mismo volumen → no se reescribe, no hay respaldo nuevo,
   no hay aviso externo; resultado `ok`.
 - Persistencia: `volumen_extra_db` se guarda en `estado.json` y se restaura al
