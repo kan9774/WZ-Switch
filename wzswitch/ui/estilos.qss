@@ -16,8 +16,12 @@ QMessageBox {
 }
 
 QWidget {
-    background-color: #121214;
+    background-color: transparent;
     color: #f2f2f4;
+}
+
+QLabel {
+    background-color: transparent;
 }
 
 /* ---- Encabezado ---- */
@@ -65,56 +69,61 @@ QLabel#pastilla[tono="aviso"]  { background-color: #3a2f14; color: #ffb020; }
 QLabel#pastilla[tono="error"]  { background-color: #3a1d1d; color: #ff5f5f; }
 QLabel#pastilla[tono="neutro"] { background-color: #2b2b33; color: #a0a0ab; }
 
-/* ---- Tarjetas contenedor ---- */
-QFrame#tarjeta {
+/* ---- Bloques de sección (Salida, EQ y volumen, Perfiles) ---- */
+QFrame#tarjeta,
+QFrame#bloqueEq {
     background-color: #1b1b20;
     border: 1px solid #2b2b33;
     border-radius: 14px;
 }
 
-/* ---- Tarjeta de perfil ---- */
+/* ---- Fila de perfil dentro de la lista ---- */
 TarjetaPerfil {
-    background-color: #1b1b20;
-    border: 2px solid #2b2b33;
-    border-radius: 12px;
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
 }
 TarjetaPerfil:hover {
     background-color: #232329;
-    border-color: #3a3a44;
+    border-color: #2b2b33;
 }
 TarjetaPerfil:focus {
     border-color: #ff5a36;
 }
 TarjetaPerfil[activa="true"] {
-    border: 2px solid #ff5a36;
-    background-color: #241a17;
+    border: 1px solid #ff5a36;
+    background-color: #2b1d1a;
 }
 TarjetaPerfil[seleccionada="true"] {
     border-color: #ff7048;
 }
 TarjetaPerfil[activa="true"]:hover {
-    background-color: #2a1e1a;
+    background-color: #33221e;
 }
 
 QLabel#tarjetaNombre {
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 14px;
+    font-weight: 600;
     color: #f2f2f4;
 }
 TarjetaPerfil[activa="true"] QLabel#tarjetaNombre {
-    color: #ff7048;
+    color: #f2f2f4;
 }
 
 QLabel#tarjetaCategoria {
     font-size: 12px;
-    font-weight: 600;
-    border-radius: 9px;
-    padding: 2px 10px;
+    font-weight: 400;
+    background-color: transparent;
+    color: #a6a6b0;
+    padding: 0;
 }
-QLabel#tarjetaCategoria[cat="juego"]     { background-color: #3a2118; color: #ff7048; }
-QLabel#tarjetaCategoria[cat="musica"]    { background-color: #241f3a; color: #8f7bff; }
-QLabel#tarjetaCategoria[cat="plano"]     { background-color: #2b2b33; color: #a0a0ab; }
-QLabel#tarjetaCategoria[cat="importado"] { background-color: #16321f; color: #49c46b; }
+QLabel#tarjetaCategoria[cat="juego"],
+QLabel#tarjetaCategoria[cat="musica"],
+QLabel#tarjetaCategoria[cat="plano"],
+QLabel#tarjetaCategoria[cat="importado"] {
+    background-color: transparent;
+    color: #a6a6b0;
+}
 
 QLabel#tarjetaDescripcion {
     font-size: 12px;
@@ -122,7 +131,7 @@ QLabel#tarjetaDescripcion {
 }
 
 QLabel#tarjetaTilde {
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 700;
     color: #ff5a36;
 }
@@ -317,6 +326,24 @@ QScrollBar::handle:horizontal {
     background: #3a3a44;
     border-radius: 5px;
     min-width: 30px;
+}
+
+/* ---- Lista de perfiles (ventana principal) ---- */
+QListWidget#listaPerfiles {
+    background-color: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    outline: none;
+}
+QListWidget#listaPerfiles::item {
+    background-color: transparent;
+    border: none;
+    padding: 0;
+}
+QListWidget#listaPerfiles::item:hover,
+QListWidget#listaPerfiles::item:selected {
+    background-color: transparent;
 }
 
 /* ---- Lista de salidas del asistente ---- */

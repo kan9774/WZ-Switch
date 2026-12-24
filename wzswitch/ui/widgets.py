@@ -37,7 +37,7 @@ _BLANCO = QColor("#f2f2f4")
 
 
 class TarjetaPerfil(QFrame):
-    """Tarjeta clicable de un perfil de EQ.
+    """Fila clicable de un perfil de EQ (se muestra dentro de una lista).
 
     Señal `clicked(str)` con el nombre de archivo del perfil. Señal
     `menu_contextual(str, QPoint)` con el archivo y el punto global del clic
@@ -57,28 +57,27 @@ class TarjetaPerfil(QFrame):
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setMinimumHeight(52)
+        self.setMinimumHeight(44)
+        if descripcion:
+            self.setToolTip(descripcion)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 8, 14, 8)
-        layout.setSpacing(10)
+        layout.setContentsMargins(14, 0, 14, 0)
+        layout.setSpacing(12)
 
-        # Fila compacta (rediseño): tilde, nombre + descripción, categoría.
-        self._lbl_tilde = QLabel("✓")
+        # Fila de lista (rediseño): tilde fijo, nombre y categoría a la derecha.
+        self._lbl_tilde = QLabel("")
         self._lbl_tilde.setObjectName("tarjetaTilde")
-        self._lbl_tilde.hide()
+        self._lbl_tilde.setFixedWidth(16)
         layout.addWidget(self._lbl_tilde, 0, Qt.AlignVCenter)
 
-        columna = QVBoxLayout()
-        columna.setSpacing(1)
         self._lbl_nombre = QLabel(nombre)
         self._lbl_nombre.setObjectName("tarjetaNombre")
+        layout.addWidget(self._lbl_nombre, 1, Qt.AlignVCenter)
+
         self._lbl_descripcion = QLabel(descripcion)
         self._lbl_descripcion.setObjectName("tarjetaDescripcion")
-        self._lbl_descripcion.setWordWrap(False)
-        columna.addWidget(self._lbl_nombre)
-        columna.addWidget(self._lbl_descripcion)
-        layout.addLayout(columna, 1)
+        self._lbl_descripcion.hide()
 
         self._lbl_categoria = QLabel(categoria)
         self._lbl_categoria.setObjectName("tarjetaCategoria")
@@ -95,7 +94,7 @@ class TarjetaPerfil(QFrame):
         if self.property("activa") == activa:
             return
         self.setProperty("activa", activa)
-        self._lbl_tilde.setVisible(activa)
+        self._lbl_tilde.setText("✓" if activa else "")
         self.style().unpolish(self)
         self.style().polish(self)
 

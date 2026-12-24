@@ -9,24 +9,25 @@ y escritura pasa por la fachada `wzswitch.servicio`.
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtCore import QProcess, QSize, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
     QDialog,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -74,6 +75,7 @@ class Ventana(QMainWindow):
         self._tarjetas = {}
         self._origenes = {}
         self._perfiles = []
+        self._lista_perfiles = None
         self._filtro = "Todos"
         self._botones_filtro = {}
         self._nombres_salidas = {}
@@ -122,6 +124,7 @@ class Ventana(QMainWindow):
 
         raiz.addLayout(self._construir_encabezado())
         raiz.addWidget(self._construir_tarjeta_salida())
+        raiz.addWidget(self._construir_bloque_eq())
         raiz.addWidget(self._construir_tarjeta_perfiles(), 1)
         raiz.addLayout(self._construir_fila_acciones())
 
@@ -221,24 +224,14 @@ class Ventana(QMainWindow):
         layout.addLayout(fila_estado)
         return tarjeta
 
-    def _construir_tarjeta_perfiles(self):
-        tarjeta = QFrame()
-        tarjeta.setObjectName("tarjeta")
-        layout = QVBoxLayout(tarjeta)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
+    def _construir_bloque_eq(self):
+        """Bloque dedicado para encender el EQ y ajustar el volumen extra."""
+        bloque = QFrame()
+        bloque.setObjectName("bloqueEq")
+        fila = QHBoxLayout(bloque)
+        fila.setContentsMargins(18, 16, 18, 16)
+        fila.setSpacing(12)
 
-        fila = QHBoxLayout()
-        columna = QVBoxLayout()
-        columna.setSpacing(2)
-        titulo = QLabel("Perfiles de EQ")
-        titulo.setObjectName("seccionTitulo")
-        ayuda = QLabel("Elegí uno y se aplica al instante")
-        ayuda.setObjectName("seccionAyuda")
-        columna.addWidget(titulo)
-        columna.addWidget(ayuda)
-        fila.addLayout(columna)
-        fila.addStretch(1)
         lbl_switch = QLabel("EQ encendido")
         lbl_switch.setObjectName("etiquetaCampo")
         self._switch = SwitchEQ()
@@ -248,31 +241,43 @@ class Ventana(QMainWindow):
         self._switch.toggled.connect(self._al_cambiar_eq)
         fila.addWidget(lbl_switch)
         fila.addWidget(self._switch, 0, Qt.AlignVCenter)
-        layout.addLayout(fila)
+        fila.addStretch(1)
 
-        fila_volumen = QHBoxLayout()
-        fila_volumen.setSpacing(10)
         lbl_volumen = QLabel("Volumen extra")
         lbl_volumen.setObjectName("etiquetaCampo")
         self._control_volumen = ControlVolumen()
         self._control_volumen.valor_comprometido.connect(self._al_comprometer_volumen)
-        fila_volumen.addWidget(lbl_volumen)
-        fila_volumen.addWidget(self._control_volumen, 1)
-        layout.addLayout(fila_volumen)
+        fila.addWidget(lbl_volumen)
+        fila.addWidget(self._control_volumen)
+        return bloque
+
+    def _construir_tarjeta_perfiles(self):
+        tarjeta = QFrame()
+        tarjeta.setObjectName("tarjeta")
+        layout = QVBoxLayout(tarjeta)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        columna = QVBoxLayout()
+        columna.setSpacing(2)
+        titulo = QLabel("Perfiles de EQ")
+        titulo.setObjectName("seccionTitulo")
+        ayuda = QLabel("Elegí uno y se aplica al instante")
+        ayuda.setObjectName("seccionAyuda")
+        columna.addWidget(titulo)
+        columna.addWidget(ayuda)
+        layout.addLayout(columna)
 
         layout.addLayout(self._construir_filtros())
 
-        area = QScrollArea()
-        area.setFrameShape(QScrollArea.NoFrame)
-        area.setWidgetResizable(True)
-        contenedor = QWidget()
-        self._grilla = QGridLayout(contenedor)
-        self._grilla.setContentsMargins(0, 0, 0, 0)
-        self._grilla.setSpacing(8)
-        self._grilla.setAlignment(Qt.AlignTop)
-        self._grilla.setColumnStretch(0, 1)
-        area.setWidget(contenedor)
-        layout.addWidget(area, 1)
+        self._lista_perfiles = QListWidget()
+        self._lista_perfiles.setObjectName("listaPerfiles")
+        self._lista_perfiles.setFrameShape(QFrame.NoFrame)
+        self._lista_perfiles.setSelectionMode(QAbstractItemView.NoSelection)
+        self._lista_perfiles.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self._lista_perfiles.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._lista_perfiles.setSpacing(2)
+        layout.addWidget(self._lista_perfiles, 1)
         return tarjeta
 
     def _construir_filtros(self):
@@ -728,16 +733,18 @@ class Ventana(QMainWindow):
     def _actualizar_tarjetas(self, perfiles, estado):
         self._perfiles = list(perfiles or [])
         for tarjeta in self._tarjetas.values():
-            self._grilla.removeWidget(tarjeta)
             tarjeta.setParent(None)
             tarjeta.deleteLater()
+        self._lista_perfiles.clear()
         self._tarjetas = {}
         self._origenes = {}
         activo = estado.get("perfil_activo")
         visibles = [p for p in self._perfiles if self._perfil_coincide(p)]
-        for indice, perfil in enumerate(visibles):
+        for perfil in visibles:
             archivo = perfil.get("archivo", "")
             self._origenes[archivo] = perfil.get("origen")
+            item = QListWidgetItem(self._lista_perfiles)
+            item.setSizeHint(QSize(0, 50))
             tarjeta = TarjetaPerfil(
                 archivo,
                 perfil.get("nombre") or Path(archivo).stem,
@@ -748,7 +755,7 @@ class Ventana(QMainWindow):
             tarjeta.menu_contextual.connect(self._al_menu_contextual)
             tarjeta.set_activa(archivo == activo)
             self._tarjetas[archivo] = tarjeta
-            self._grilla.addWidget(tarjeta, indice, 0)
+            self._lista_perfiles.setItemWidget(item, tarjeta)
 
     # -- línea de estado -------------------------------------------------------------
 
