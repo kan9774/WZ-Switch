@@ -13,6 +13,8 @@ ESTADO_DEFECTOS = {
     "primer_uso_completo": False,
     "version_apo_configurada": None,
     "reinicio_pendiente": False,
+    # Opción «Al cerrar la ventana»: "bandeja" (ocultar) o "salir" (terminar).
+    "al_cerrar": "bandeja",
 }
 
 # M9 (ESPEC. 5.2 / 15): volumen extra global, 0..+6 dB en pasos de 0,5.
@@ -42,6 +44,9 @@ def cargar_estado(rutas) -> dict:
     # estado por una clave nueva o dañada (ESPEC. 5.2).
     if not volumen_es_valido(estado.get("volumen_extra_db")):
         estado["volumen_extra_db"] = 0.0
+    # Ajuste «Al cerrar la ventana»: valor inválido -> "bandeja" (por defecto).
+    if estado.get("al_cerrar") not in ("bandeja", "salir"):
+        estado["al_cerrar"] = "bandeja"
     return estado
 
 

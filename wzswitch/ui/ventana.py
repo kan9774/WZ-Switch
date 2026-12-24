@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFrame,
+    QDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -31,8 +32,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import instalacion, servicio
-from . import dialogos
+from .. import estado as estado_app, instalacion, servicio
+from . import cursor, dialogos
 from .asistente import AsistenteConfiguracion
 from .bandeja import Bandeja, bandeja_disponible, icono_bandeja
 from .widgets import ControlVolumen, PastillaEstado, SwitchEQ, TarjetaPerfil
@@ -100,6 +101,7 @@ class Ventana(QMainWindow):
         self._conectar_atajos()
         if permitir_bandeja:
             self._bandeja = self._crear_bandeja()
+        cursor.configurar_cursors()
         self.refrescar()
 
         if self._gestor_atajos is not None:
@@ -143,6 +145,11 @@ class Ventana(QMainWindow):
         layout.addLayout(columna)
         layout.addStretch(1)
         layout.addWidget(self._pastilla, 0, Qt.AlignTop)
+        self._btn_ajustes = QPushButton("⚙")
+        self._btn_ajustes.setObjectName("btnAjustes")
+        self._btn_ajustes.setToolTip("Ajustes")
+        self._btn_ajustes.clicked.connect(self._abrir_ajustes)
+        layout.addWidget(self._btn_ajustes, 0, Qt.AlignTop)
         return layout
 
     def _construir_tarjeta_salida(self):
@@ -1056,6 +1063,36 @@ class Ventana(QMainWindow):
             "Equipo configurado. El perfil «Juego» quedó aplicado.", "ok"
         )
 
+    # -- ajustes de la ventana -------------------------------------------------
+
+    def _abrir_ajustes(self):
+        """Abre el diálogo de ajustes (botón de engranaje)."""
+        actual = self._al_cerrar_opcion()
+        dialogo = dialogos.DialogoAjustes(self, actual)
+        if dialogo.exec() != QDialog.Accepted:
+            return
+        valor = dialogo.valor()
+        try:
+            estado = servicio.obtener_estado(self._rutas)
+            estado["al_cerrar"] = valor
+            estado_app.guardar_estado(self._rutas, estado)
+        except Exception as error:
+            self.mostrar_estado(f"No se pudo guardar el ajuste: {error}", "error")
+            return
+        self.mostrar_estado(
+            "Al cerrar la ventana: " + ("salir" if valor == "salir" else "bandeja"),
+            "ok",
+        )
+
+    def _al_cerrar_opcion(self) -> str:
+        """Lee la opción «Al cerrar la ventana» desde el estado de la app."""
+        try:
+            estado = servicio.obtener_estado(self._rutas)
+            valor = (estado or {}).get("al_cerrar", "bandeja")
+        except Exception:
+            return "bandeja"
+        return valor if valor in ("bandeja", "salir") else "bandeja"
+
     def abrir_asistente_si_corresponde(self):
         """Modo real: abre el asistente si falta APO, activación o primer uso."""
         if self._demo:
@@ -1287,6 +1324,17 @@ class Ventana(QMainWindow):
             app.quit()
 
     def closeEvent(self, evento):
+        if not self._saliendo and self._al_cerrar_opcion() == "salir":
+            # Opción «salir»: cerrar la ventana termina la app completa.
+            self._saliendo = True
+            if self._bandeja is not None:
+                self._bandeja.detener()
+            if self._gestor_atajos is not None:
+                self._gestor_atajos.detener()
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
+            return
         if self._bandeja is not None and self._bandeja.activa and not self._saliendo:
             evento.ignore()
             self.hide()

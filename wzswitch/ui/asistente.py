@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from .. import instalacion, servicio
 from ..modelos import resultado_error
+from . import cursor
 from .widgets import SwitchEQ
 
 _PAG_BIENVENIDA = 0
@@ -90,6 +91,7 @@ class AsistenteConfiguracion(QDialog):
         layout.addWidget(self._paginas)
 
         self._cargar_salidas()
+        cursor.configurar_cursors()
 
     # -- datos -------------------------------------------------------------------
 

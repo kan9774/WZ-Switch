@@ -8,8 +8,10 @@ información y devuelven la decisión del usuario. La escritura la hace
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -19,6 +21,8 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QVBoxLayout,
 )
+
+from . import cursor
 
 _AMBAR = "#ffb020"
 _SECUNDARIO = "#a0a0ab"
@@ -48,6 +52,7 @@ class DialogoImportar(QDialog):
         self.aplicar_preamp = False
         self._radio_recomendado = None
         self._construir()
+        cursor.configurar_cursors()
 
     def _construir(self):
         self.setWindowTitle("Importar perfil")
@@ -172,6 +177,47 @@ class DialogoImportar(QDialog):
         self.accept()
 
 
+class DialogoAjustes(QDialog):
+    """Ajustes de la ventana: opción «Al cerrar la ventana».
+
+    Opciones: `bandeja` (por defecto; ocultar la ventana) o `salir` (terminar
+    la app). La elección se persiste en el estado de la app (`estado.json`),
+    nunca en `config.txt` de Equalizer APO.
+    """
+
+    def __init__(self, parent, al_cerrar: str = "bandeja"):
+        super().__init__(parent)
+        self.setWindowTitle("Ajustes")
+        # Diálogo ampliable (se puede maximizar).
+        self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
+        self._combo = QComboBox()
+        self._combo.addItem("Ocultar la ventana (bandeja)", "bandeja")
+        self._combo.addItem("Salir (cerrar la aplicación)", "salir")
+        indice = 1 if al_cerrar == "salir" else 0
+        self._combo.setCurrentIndex(indice)
+        self._combo.setToolTip("Qué hace el botón de cerrar de la ventana")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel("Al cerrar la ventana:"))
+        layout.addWidget(self._combo)
+        fila = QHBoxLayout()
+        fila.addStretch(1)
+        boton_cancelar = QPushButton("Cancelar")
+        boton_cancelar.clicked.connect(self.reject)
+        boton_aceptar = QPushButton("Aceptar")
+        boton_aceptar.setDefault(True)
+        boton_aceptar.clicked.connect(self.accept)
+        fila.addWidget(boton_cancelar)
+        fila.addWidget(boton_aceptar)
+        layout.addLayout(fila)
+        cursor.configurar_cursors()
+
+    def valor(self) -> str:
+        """La opción elegida: `"bandeja"` o `"salir"`."""
+        return self._combo.currentData()
+
+
 def mostrar_diagnostico(parent, diagnostico: dict) -> None:
     """M6: muestra el diagnóstico chequeo por chequeo (solo lectura)."""
     cuadro = QMessageBox(parent)
@@ -194,6 +240,7 @@ def mostrar_diagnostico(parent, diagnostico: dict) -> None:
     ]
     cuadro.setInformativeText("\n".join(lineas))
     cuadro.setStandardButtons(QMessageBox.Ok)
+    cursor.configurar_cursors()
     cuadro.exec()
 
 
@@ -204,6 +251,7 @@ def mostrar_error_importacion(parent, mensaje: str) -> None:
     cuadro.setWindowTitle("No se pudo importar el perfil")
     cuadro.setText(mensaje)
     cuadro.setStandardButtons(QMessageBox.Ok)
+    cursor.configurar_cursors()
     cuadro.exec()
 
 
@@ -227,6 +275,7 @@ def confirmar_modificacion_externa(parent, mensaje: str) -> bool:
     cuadro.setDefaultButton(boton_continuar)
     boton_continuar.clicked.connect(cuadro.accept)
     boton_cancelar.clicked.connect(cuadro.reject)
+    cursor.configurar_cursors()
     resultado = cuadro.exec()
     return resultado == QMessageBox.Accepted
 
@@ -253,6 +302,7 @@ def confirmar_eliminar(parent, nombre: str) -> bool:
     cuadro.setDefaultButton(boton_cancelar)
     boton_eliminar.clicked.connect(cuadro.accept)
     boton_cancelar.clicked.connect(cuadro.reject)
+    cursor.configurar_cursors()
     resultado = cuadro.exec()
     return resultado == QMessageBox.Accepted
 
@@ -272,6 +322,7 @@ def preguntar_aplicar_ahora(parent, nombre: str) -> bool:
     cuadro.button(QMessageBox.Ok).setText("Aplicar")
     cuadro.button(QMessageBox.Cancel).setText("No ahora")
     cuadro.setDefaultButton(QMessageBox.Ok)
+    cursor.configurar_cursors()
     return cuadro.exec() == QMessageBox.Ok
 
 
@@ -298,6 +349,7 @@ def preguntar_salida_invalida(parent, mensaje: str) -> str:
     boton_reapuntar.clicked.connect(cuadro.accept)
     boton_global.clicked.connect(cuadro.accept)
     boton_cancelar.clicked.connect(cuadro.reject)
+    cursor.configurar_cursors()
     if cuadro.exec() != QMessageBox.Accepted:
         return "cancelar"
     elegido = cuadro.clickedButton()
