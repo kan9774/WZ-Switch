@@ -172,6 +172,31 @@ class DialogoImportar(QDialog):
         self.accept()
 
 
+def mostrar_diagnostico(parent, diagnostico: dict) -> None:
+    """M6: muestra el diagnóstico chequeo por chequeo (solo lectura)."""
+    cuadro = QMessageBox(parent)
+    cuadro.setWindowTitle("Verificar instalación")
+    problemas = diagnostico.get("problemas", 0)
+    avisos = diagnostico.get("avisos", 0)
+    if problemas:
+        cuadro.setIcon(QMessageBox.Warning)
+        cuadro.setText(f"Se encontraron {problemas} problema(s).")
+    elif avisos:
+        cuadro.setIcon(QMessageBox.Information)
+        cuadro.setText(f"Todo funciona, con {avisos} aviso(s).")
+    else:
+        cuadro.setIcon(QMessageBox.Information)
+        cuadro.setText("Todo en orden.")
+    marcas = {"ok": "✓", "aviso": "!", "error": "✗"}
+    lineas = [
+        f"{marcas.get(c.get('estado'), '·')} {c.get('titulo')}: {c.get('detalle')}"
+        for c in diagnostico.get("chequeos") or []
+    ]
+    cuadro.setInformativeText("\n".join(lineas))
+    cuadro.setStandardButtons(QMessageBox.Ok)
+    cuadro.exec()
+
+
 def mostrar_error_importacion(parent, mensaje: str) -> None:
     """Error de importación: explica el motivo sin volcar trazas (§8.4)."""
     cuadro = QMessageBox(parent)

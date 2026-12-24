@@ -57,34 +57,33 @@ class TarjetaPerfil(QFrame):
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setMinimumHeight(96)
+        self.setMinimumHeight(52)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(6)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 8, 14, 8)
+        layout.setSpacing(10)
 
-        fila = QHBoxLayout()
-        fila.setSpacing(8)
-        self._lbl_nombre = QLabel(nombre)
-        self._lbl_nombre.setObjectName("tarjetaNombre")
+        # Fila compacta (rediseño): tilde, nombre + descripción, categoría.
         self._lbl_tilde = QLabel("✓")
         self._lbl_tilde.setObjectName("tarjetaTilde")
         self._lbl_tilde.hide()
-        fila.addWidget(self._lbl_nombre)
-        fila.addStretch(1)
-        fila.addWidget(self._lbl_tilde)
-        layout.addLayout(fila)
+        layout.addWidget(self._lbl_tilde, 0, Qt.AlignVCenter)
+
+        columna = QVBoxLayout()
+        columna.setSpacing(1)
+        self._lbl_nombre = QLabel(nombre)
+        self._lbl_nombre.setObjectName("tarjetaNombre")
+        self._lbl_descripcion = QLabel(descripcion)
+        self._lbl_descripcion.setObjectName("tarjetaDescripcion")
+        self._lbl_descripcion.setWordWrap(False)
+        columna.addWidget(self._lbl_nombre)
+        columna.addWidget(self._lbl_descripcion)
+        layout.addLayout(columna, 1)
 
         self._lbl_categoria = QLabel(categoria)
         self._lbl_categoria.setObjectName("tarjetaCategoria")
         self._lbl_categoria.setProperty("cat", _categoria_a_tono(categoria))
-        layout.addWidget(self._lbl_categoria, 0, Qt.AlignLeft)
-
-        self._lbl_descripcion = QLabel(descripcion)
-        self._lbl_descripcion.setObjectName("tarjetaDescripcion")
-        self._lbl_descripcion.setWordWrap(True)
-        layout.addWidget(self._lbl_descripcion)
-        layout.addStretch(1)
+        layout.addWidget(self._lbl_categoria, 0, Qt.AlignVCenter)
 
     # -- estado ----------------------------------------------------------------
 

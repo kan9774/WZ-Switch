@@ -97,7 +97,7 @@ TarjetaPerfil[activa="true"]:hover {
 }
 
 QLabel#tarjetaNombre {
-    font-size: 17px;
+    font-size: 15px;
     font-weight: 700;
     color: #f2f2f4;
 }
@@ -219,6 +219,27 @@ QPushButton[enlace="true"] {
 }
 QPushButton[enlace="true"]:hover {
     color: #ff8a68;
+}
+
+/* ---- Pestañas de categoría (rediseño) ---- */
+QPushButton[filtro="true"] {
+    background-color: transparent;
+    border: 1px solid #2b2b33;
+    border-radius: 13px;
+    padding: 4px 14px;
+    color: #a0a0ab;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton[filtro="true"]:hover {
+    background-color: transparent;
+    border-color: #3a3a44;
+    color: #f2f2f4;
+}
+QPushButton[filtro="true"]:checked {
+    background-color: #ff5a36;
+    border-color: #ff5a36;
+    color: #121214;
 }
 
 /* ---- Línea de estado ---- */

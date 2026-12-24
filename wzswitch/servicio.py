@@ -572,3 +572,304 @@ def comprobacion_basica(rutas, salidas=None):
         "activo": salida is not None and salida.tiene_apo,
         "config_valido": config_apo.config_valido(rutas),
     }
+
+
+def _chequeo(identificador: str, titulo: str, estado: str, detalle: str) -> dict:
+    """Un chequeo del diagnóstico M6 (`estado` ∈ ok/aviso/error)."""
+    return {
+        "id": identificador,
+        "titulo": titulo,
+        "estado": estado,
+        "detalle": detalle,
+    }
+
+
+def _mismo_guid(uno, otro) -> bool:
+    """Compara GUID de salida tolerando llaves y mayúsculas (M1)."""
+    if not uno or not otro:
+        return False
+    return str(uno).strip("{}").lower() == str(otro).strip("{}").lower()
+
+
+def diagnostico(rutas, salidas=None, info_apo=None, existe_archivo=None) -> dict:
+    """Diagnóstico completo de M6, chequeo por chequeo y en solo lectura.
+
+    Revisa: APO instalado (binarios + versión, M3), EQ activo en la salida
+    elegida (`FxProperties` vía `Salida.tiene_apo`), `config.txt` válido y
+    apuntando a un perfil existente, hash guardado vs actual, respaldos
+    disponibles y cantidad de perfiles.
+
+    `salidas`, `info_apo` y `existe_archivo` son inyectables para pruebas
+    (nunca se toca el registro, el audio ni archivos reales desde acá).
+    Devuelve `{"ok", "problemas", "avisos", "chequeos": [...]}`.
+    """
+    estado = _resolver_estado(rutas, None)
+    if info_apo is None:
+        info_apo = obtener_info_apo()
+    if salidas is None:
+        try:
+            salidas = listar_salidas(rutas)
+        except Exception:
+            salidas = []
+    chequeos = []
+
+    # 1) APO instalado de verdad (clave + archivos) y versión.
+    info = registro_apo_mod.evaluar_instalacion(info_apo, existe_archivo)
+    if info["huerfana"]:
+        chequeos.append(
+            _chequeo("apo", "Equalizer APO instalado", "error", info["mensaje"])
+        )
+    elif not info["instalado"]:
+        chequeos.append(
+            _chequeo(
+                "apo",
+                "Equalizer APO instalado",
+                "error",
+                "No se encontró Equalizer APO instalado. Configuralo desde la app.",
+            )
+        )
+    elif info["version_soportada"] is False:
+        chequeos.append(
+            _chequeo(
+                "apo",
+                "Equalizer APO instalado",
+                "aviso",
+                f"Instalado (versión {info['version']}), pero WZ Switch está "
+                "probado con Equalizer APO 1.4.2.",
+            )
+        )
+    elif info["version_soportada"] is None:
+        chequeos.append(
+            _chequeo(
+                "apo",
+                "Equalizer APO instalado",
+                "aviso",
+                "Instalado, pero no se pudo leer la versión.",
+            )
+        )
+    else:
+        chequeos.append(
+            _chequeo(
+                "apo",
+                "Equalizer APO instalado",
+                "ok",
+                f"Instalado (versión {info['version']}).",
+            )
+        )
+
+    # 2) EQ activo en la salida elegida; si no hay una guardada, la predeterminada.
+    guia = estado.get("salida")
+    salida = None
+    if guia is not None:
+        salida = next(
+            (s for s in salidas if _mismo_guid(getattr(s, "guid", None), guia)), None
+        )
+        if salida is None:
+            chequeos.append(
+                _chequeo(
+                    "salida",
+                    "EQ activo en la salida elegida",
+                    "error",
+                    "La salida guardada no está conectada. Conectá los audífonos "
+                    "o elegí otra salida.",
+                )
+            )
+        elif not salida.tiene_apo:
+            chequeos.append(
+                _chequeo(
+                    "salida",
+                    "EQ activo en la salida elegida",
+                    "error",
+                    f"El EQ no está activo en «{salida.nombre}». Marcá la salida "
+                    "en el selector de Equalizer APO.",
+                )
+            )
+        else:
+            chequeos.append(
+                _chequeo(
+                    "salida",
+                    "EQ activo en la salida elegida",
+                    "ok",
+                    f"Activo en «{salida.nombre}».",
+                )
+            )
+    else:
+        salida = next(
+            (s for s in salidas if s.es_predeterminada),
+            salidas[0] if salidas else None,
+        )
+        if salida is None:
+            chequeos.append(
+                _chequeo(
+                    "salida",
+                    "EQ activo en la salida elegida",
+                    "error",
+                    "No se encontraron salidas de audio activas. Revisá que los "
+                    "audífonos estén conectados.",
+                )
+            )
+        elif not salida.tiene_apo:
+            chequeos.append(
+                _chequeo(
+                    "salida",
+                    "EQ activo en la salida elegida",
+                    "error",
+                    f"El EQ no está activo en la salida predeterminada "
+                    f"«{salida.nombre}». Marcala en el selector de Equalizer APO.",
+                )
+            )
+        else:
+            chequeos.append(
+                _chequeo(
+                    "salida",
+                    "EQ activo en la salida elegida",
+                    "ok",
+                    f"Activo en la salida predeterminada «{salida.nombre}».",
+                )
+            )
+
+    # 3) config.txt válido y apuntando a un perfil existente.
+    destinos = config_apo.leer_includes(rutas)
+    if destinos is None:
+        chequeos.append(
+            _chequeo(
+                "config",
+                "config.txt válido",
+                "error",
+                "No se encontró config.txt de Equalizer APO.",
+            )
+        )
+    elif not destinos:
+        chequeos.append(
+            _chequeo(
+                "config",
+                "config.txt válido",
+                "aviso",
+                "config.txt existe pero no tiene ningún Include: no hay perfil aplicado.",
+            )
+        )
+    else:
+        ruta_config = Path(rutas.config_txt)
+        base = (
+            Path(rutas.config_dir) if rutas.config_dir else ruta_config.parent
+        )
+        faltan = [
+            destino
+            for destino in destinos
+            if not destino or not (base / destino.replace("/", "\\")).is_file()
+        ]
+        if faltan:
+            chequeos.append(
+                _chequeo(
+                    "config",
+                    "config.txt válido",
+                    "error",
+                    "config.txt apunta a un perfil que no existe: "
+                    + ", ".join(faltan),
+                )
+            )
+        else:
+            chequeos.append(
+                _chequeo(
+                    "config",
+                    "config.txt válido",
+                    "ok",
+                    "config.txt válido; incluye " + ", ".join(destinos) + ".",
+                )
+            )
+
+    # 4) Hash guardado en el estado vs config.txt actual.
+    actual = config_apo.hash_config(rutas)
+    guardado = estado.get("hash_config")
+    if actual is None:
+        chequeos.append(
+            _chequeo(
+                "hash",
+                "config.txt sin cambios externos",
+                "aviso",
+                "No se pudo calcular el hash de config.txt.",
+            )
+        )
+    elif guardado is None:
+        chequeos.append(
+            _chequeo(
+                "hash",
+                "config.txt sin cambios externos",
+                "aviso",
+                "El estado no tiene hash guardado: config.txt nunca se aplicó "
+                "desde WZ Switch.",
+            )
+        )
+    elif guardado != actual:
+        chequeos.append(
+            _chequeo(
+                "hash",
+                "config.txt sin cambios externos",
+                "aviso",
+                "config.txt cambió por fuera de WZ Switch (por ejemplo, Peace o "
+                "el Editor de APO). Al aplicar o deshacer se pedirá confirmación.",
+            )
+        )
+    else:
+        chequeos.append(
+            _chequeo(
+                "hash",
+                "config.txt sin cambios externos",
+                "ok",
+                "config.txt coincide con el último cambio hecho por WZ Switch.",
+            )
+        )
+
+    # 5) Respaldos fechados disponibles para Deshacer.
+    respaldos = contar_respaldos(rutas)
+    if respaldos:
+        chequeos.append(
+            _chequeo(
+                "respaldos",
+                "Respaldos disponibles",
+                "ok",
+                f"{respaldos} respaldo(s) disponible(s) para Deshacer.",
+            )
+        )
+    else:
+        chequeos.append(
+            _chequeo(
+                "respaldos",
+                "Respaldos disponibles",
+                "aviso",
+                "No hay respaldos fechados: Deshacer no tiene nada para restaurar.",
+            )
+        )
+
+    # 6) Cantidad de perfiles (solo lectura: no siembra ni sincroniza catálogo).
+    carpeta = Path(rutas.perfiles_dir) if rutas.perfiles_dir else None
+    cantidad = 0
+    if carpeta is not None and carpeta.is_dir():
+        cantidad = sum(1 for p in carpeta.glob("*.txt") if p.is_file())
+    if cantidad == 0:
+        chequeos.append(
+            _chequeo(
+                "perfiles",
+                "Perfiles de EQ",
+                "error",
+                "No hay perfiles de EQ en la carpeta de configuración.",
+            )
+        )
+    else:
+        chequeos.append(
+            _chequeo(
+                "perfiles",
+                "Perfiles de EQ",
+                "ok",
+                f"{cantidad} perfil(es) de EQ disponibles.",
+            )
+        )
+
+    problemas = sum(1 for c in chequeos if c["estado"] == "error")
+    avisos = sum(1 for c in chequeos if c["estado"] == "aviso")
+    return {
+        "ok": problemas == 0,
+        "problemas": problemas,
+        "avisos": avisos,
+        "chequeos": chequeos,
+    }

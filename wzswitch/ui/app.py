@@ -102,8 +102,11 @@ def _iniciar_servidor_instancia(ventana):
         conexion.waitForReadyRead(200)
         conexion.readAll()  # consume el mensaje "traer"
         conexion.disconnectFromServer()
-        ventana.raise_()
-        ventana.activateWindow()
+        if hasattr(ventana, "mostrar_ventana"):
+            ventana.mostrar_ventana()
+        else:
+            ventana.raise_()
+            ventana.activateWindow()
 
     servidor.newConnection.connect(al_nueva_conexion)
     return servidor

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -33,22 +34,47 @@ from PySide6.QtWidgets import (
 from .. import instalacion, servicio
 from . import dialogos
 from .asistente import AsistenteConfiguracion
+from .bandeja import Bandeja, bandeja_disponible, icono_bandeja
 from .widgets import ControlVolumen, PastillaEstado, SwitchEQ, TarjetaPerfil
 
 _PLANO = "Plano.txt"
 _INTERVALO_ESTADO_MS = 4000
+_ANCHO_INICIAL = 1040
+_ALTO_INICIAL = 760
+
+
+def _tamano_ventana(disponible=None) -> tuple:
+    """Tamaño de arranque, acotado a la pantalla disponible.
+
+    `disponible` es `(ancho, alto)` en píxeles lógicos del monitor (Qt ya tiene
+    en cuenta el DPI). Sin datos, usa el tamaño preferido.
+    """
+    ancho, alto = _ANCHO_INICIAL, _ALTO_INICIAL
+    if disponible is not None:
+        disp_ancho, disp_alto = disponible
+        # Margen para barras de tareas/bordes; nunca por debajo del mínimo usable.
+        ancho = min(ancho, max(640, disp_ancho - 80))
+        alto = min(alto, max(480, disp_alto - 120))
+    return ancho, alto
 
 
 class Ventana(QMainWindow):
     """Ventana única de WZ Switch."""
 
-    def __init__(self, rutas, demo: bool = False, gestor_atajos=None):
+    def __init__(
+        self, rutas, demo: bool = False, gestor_atajos=None, permitir_bandeja: bool = True
+    ):
         super().__init__()
         self._rutas = rutas
         self._demo = demo
         self._gestor_atajos = gestor_atajos
+        self._bandeja = None
+        self._saliendo = False
         self._tarjetas = {}
         self._origenes = {}
+        self._perfiles = []
+        self._filtro = "Todos"
+        self._botones_filtro = {}
         self._nombres_salidas = {}
         self._ultimo_estado = {}
         self._falta_config = False
@@ -60,12 +86,20 @@ class Ventana(QMainWindow):
         self._timer_estado.timeout.connect(self._al_vencer_estado)
 
         self.setWindowTitle("WZ Switch")
-        self.setMinimumSize(900, 640)
-        self.resize(900, 640)
+        pantalla = QGuiApplication.primaryScreen()
+        disponible = None
+        if pantalla is not None:
+            geometria = pantalla.availableGeometry()
+            disponible = (geometria.width(), geometria.height())
+        ancho, alto = _tamano_ventana(disponible)
+        self.setMinimumSize(min(900, ancho), min(640, alto))
+        self.resize(ancho, alto)
         self.setAcceptDrops(True)
 
         self._construir_ui()
         self._conectar_atajos()
+        if permitir_bandeja:
+            self._bandeja = self._crear_bandeja()
         self.refrescar()
 
         if self._gestor_atajos is not None:
@@ -135,9 +169,16 @@ class Ventana(QMainWindow):
         self._btn_actualizar.setObjectName("btnActualizar")
         self._btn_actualizar.setToolTip("Volver a consultar las salidas de audio")
         self._btn_actualizar.clicked.connect(self.refrescar)
+        self._btn_verificar = QPushButton("Verificar instalación")
+        self._btn_verificar.setObjectName("btnVerificarInstalacion")
+        self._btn_verificar.setToolTip(
+            "Revisa APO, la salida, config.txt, respaldos y perfiles (solo lectura)"
+        )
+        self._btn_verificar.clicked.connect(self._accion_verificar)
         fila.addWidget(etiqueta)
         fila.addWidget(self._combo_salidas, 1)
         fila.addWidget(self._btn_actualizar)
+        fila.addWidget(self._btn_verificar)
         layout.addLayout(fila)
 
         if self._demo:
@@ -212,18 +253,55 @@ class Ventana(QMainWindow):
         fila_volumen.addWidget(self._control_volumen, 1)
         layout.addLayout(fila_volumen)
 
+        layout.addLayout(self._construir_filtros())
+
         area = QScrollArea()
         area.setFrameShape(QScrollArea.NoFrame)
         area.setWidgetResizable(True)
         contenedor = QWidget()
         self._grilla = QGridLayout(contenedor)
         self._grilla.setContentsMargins(0, 0, 0, 0)
-        self._grilla.setSpacing(10)
-        for indice_columna in range(3):
-            self._grilla.setColumnStretch(indice_columna, 1)
+        self._grilla.setSpacing(8)
+        self._grilla.setAlignment(Qt.AlignTop)
+        self._grilla.setColumnStretch(0, 1)
         area.setWidget(contenedor)
         layout.addWidget(area, 1)
         return tarjeta
+
+    def _construir_filtros(self):
+        """Pestañas de categoría del rediseño: Todos, Juego, Música, Importados."""
+        fila = QHBoxLayout()
+        fila.setSpacing(6)
+        for nombre in ("Todos", "Juego", "Música", "Importados"):
+            boton = QPushButton(nombre)
+            boton.setObjectName(f"filtro{nombre}")
+            boton.setProperty("filtro", True)
+            boton.setCheckable(True)
+            boton.setChecked(nombre == self._filtro)
+            boton.setCursor(Qt.PointingHandCursor)
+            boton.clicked.connect(lambda _=False, n=nombre: self._al_filtrar(n))
+            self._botones_filtro[nombre] = boton
+            fila.addWidget(boton)
+        fila.addStretch(1)
+        return fila
+
+    def _al_filtrar(self, nombre: str):
+        """Cambia la categoría visible y vuelve a armar la lista de perfiles."""
+        self._filtro = nombre
+        for clave, boton in self._botones_filtro.items():
+            boton.setChecked(clave == nombre)
+        self._actualizar_tarjetas(self._perfiles, self._ultimo_estado)
+
+    def _perfil_coincide(self, perfil: dict) -> bool:
+        """True si el perfil entra en la pestaña actual."""
+        if self._filtro == "Todos":
+            return True
+        if self._filtro == "Importados":
+            return (
+                perfil.get("origen") == "importado"
+                or perfil.get("categoria") == "Importado"
+            )
+        return perfil.get("categoria") == self._filtro
 
     def _construir_fila_acciones(self):
         layout = QHBoxLayout()
@@ -242,11 +320,34 @@ class Ventana(QMainWindow):
         self._btn_deshacer.clicked.connect(lambda _=False: self._accion_deshacer())
         for boton in (self._btn_importar, self._btn_editar, self._btn_eliminar, self._btn_deshacer):
             boton.setEnabled(False)  # el estado real lo fija refrescar()
-            layout.addWidget(boton)
+        layout.addWidget(self._btn_importar)
+        layout.addWidget(self._btn_editar)
+        layout.addWidget(self._btn_eliminar)
         layout.addStretch(1)
+        layout.addWidget(self._btn_deshacer)
         return layout
 
     # -- acciones del Paso 3 ---------------------------------------------------------
+
+    def _accion_verificar(self):
+        """M6: diagnóstico completo en solo lectura, chequeo por chequeo."""
+        if self._operando:
+            return
+        try:
+            resultado = servicio.diagnostico(self._rutas)
+        except Exception as error:
+            self.mostrar_estado(f"No se pudo verificar la instalación: {error}", "error")
+            return
+        dialogos.mostrar_diagnostico(self, resultado)
+        if resultado.get("ok"):
+            self.mostrar_estado("Verificación: todo en orden.", "ok")
+        else:
+            problemas = resultado.get("problemas", 0)
+            avisos = resultado.get("avisos", 0)
+            self.mostrar_estado(
+                f"Verificación: {problemas} problema(s), {avisos} aviso(s).",
+                "error" if problemas else "aviso",
+            )
 
     def _accion_importar(self):
         """Importar un perfil AutoEq/APO desde un archivo `.txt`."""
@@ -519,6 +620,8 @@ class Ventana(QMainWindow):
         self._control_volumen.set_valor(estado.get("volumen_extra_db") or 0)
 
         self._combo_salidas.blockSignals(False)
+        if self._bandeja is not None:
+            self._bandeja.actualizar(estado, self._perfiles)
         self._mostrar_estado_general()
         guia = estado.get("salida")
         if guia is not None and guia not in self._nombres_salidas:
@@ -616,6 +719,7 @@ class Ventana(QMainWindow):
         )
 
     def _actualizar_tarjetas(self, perfiles, estado):
+        self._perfiles = list(perfiles or [])
         for tarjeta in self._tarjetas.values():
             self._grilla.removeWidget(tarjeta)
             tarjeta.setParent(None)
@@ -623,7 +727,8 @@ class Ventana(QMainWindow):
         self._tarjetas = {}
         self._origenes = {}
         activo = estado.get("perfil_activo")
-        for indice, perfil in enumerate(perfiles):
+        visibles = [p for p in self._perfiles if self._perfil_coincide(p)]
+        for indice, perfil in enumerate(visibles):
             archivo = perfil.get("archivo", "")
             self._origenes[archivo] = perfil.get("origen")
             tarjeta = TarjetaPerfil(
@@ -636,7 +741,7 @@ class Ventana(QMainWindow):
             tarjeta.menu_contextual.connect(self._al_menu_contextual)
             tarjeta.set_activa(archivo == activo)
             self._tarjetas[archivo] = tarjeta
-            self._grilla.addWidget(tarjeta, indice // 3, indice % 3)
+            self._grilla.addWidget(tarjeta, indice, 0)
 
     # -- línea de estado -------------------------------------------------------------
 
@@ -1088,7 +1193,107 @@ class Ventana(QMainWindow):
                 resultado.mensaje or "No se pudo cambiar de perfil.", "error"
             )
 
-    def closeEvent(self, evento):
+    # -- bandeja del sistema (M10) -------------------------------------------------------
+
+    def _crear_bandeja(self):
+        """Crea la bandeja solo si el sistema la ofrece (nunca en modo demo)."""
+        if self._demo or not bandeja_disponible():
+            return None
+        bandeja = Bandeja(self, icono=icono_bandeja())
+        bandeja.iniciar()
+        return bandeja
+
+    def mostrar_ventana(self):
+        """Muestra y trae al frente la ventana (desde la bandeja o 2.ª instancia)."""
+        self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def aplicar_desde_bandeja(self, archivo):
+        """Aplica un perfil desde la bandeja sin resolver confirmaciones ahí.
+
+        Pasa por `servicio.aplicar_perfil`; si pide confirmación, muestra la
+        ventana principal y delega el flujo normal en `_al_clic_tarjeta`.
+        """
+        if self._operando or not archivo:
+            return
+        estado = self._ultimo_estado or {}
+        if estado.get("perfil_activo") == archivo and estado.get("eq_encendido"):
+            return
+        self._operando = True
+        try:
+            resultado = servicio.aplicar_perfil(self._rutas, archivo)
+        finally:
+            self._operando = False
+        if resultado.codigo == "requiere_confirmacion":
+            self.mostrar_ventana()
+            self._al_clic_tarjeta(archivo)
+            return
+        self.refrescar()
+        if resultado.ok:
+            self.mostrar_estado(self._mensaje_aplicado(archivo), "ok")
+        else:
+            self.mostrar_estado(
+                resultado.mensaje or "No se pudo aplicar el perfil.", "error"
+            )
+
+    def cambiar_eq_desde_bandeja(self, encendido: bool):
+        """Enciende/apaga el EQ desde la bandeja; ante confirmación abre la ventana."""
+        if self._operando:
+            return
+        encendido = bool(encendido)
+        estado = self._ultimo_estado or {}
+        if bool(estado.get("eq_encendido")) == encendido:
+            return
+        self._operando = True
+        try:
+            resultado = (
+                servicio.encender_eq(self._rutas)
+                if encendido
+                else servicio.apagar_eq(self._rutas)
+            )
+        finally:
+            self._operando = False
+        if resultado.codigo == "requiere_confirmacion":
+            self.mostrar_ventana()
+            self._switch.blockSignals(True)
+            self._switch.setChecked(encendido)
+            self._switch.blockSignals(False)
+            self._al_cambiar_eq(encendido)
+            return
+        self.refrescar()
+        if resultado.ok:
+            nombre = self._nombre_perfil(self._ultimo_estado.get("perfil_activo"))
+            if encendido:
+                self.mostrar_estado(f"EQ encendido · Perfil «{nombre}».", "ok")
+            else:
+                self.mostrar_estado("EQ apagado · Perfil «Plano».", "ok")
+        else:
+            self.mostrar_estado(
+                resultado.mensaje or "No se pudo cambiar el EQ.", "error"
+            )
+
+    def salir(self):
+        """Cierra del todo: quita bandeja, libera atajos y termina la app."""
+        self._saliendo = True
+        if self._bandeja is not None:
+            self._bandeja.detener()
         if self._gestor_atajos is not None:
             self._gestor_atajos.detener()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def closeEvent(self, evento):
+        if self._bandeja is not None and self._bandeja.activa and not self._saliendo:
+            evento.ignore()
+            self.hide()
+            self._bandeja.avisar_primera_vez()
+            return
+        if self._gestor_atajos is not None:
+            self._gestor_atajos.detener()
+        if self._bandeja is not None:
+            self._bandeja.detener()
         super().closeEvent(evento)

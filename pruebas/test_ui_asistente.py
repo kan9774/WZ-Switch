@@ -131,7 +131,7 @@ def test_configurar_error_muestra_reintentar(rutas_tmp, monkeypatch, app_qt):
         asistente._al_configurar()
         assert _esperar(
             lambda: len(llamados) == 1
-            and asistente._paginas.currentIndex() == _PAG_PROGRESO,
+            and asistente.findChild(QPushButton, "btnReintentar") is not None,
             app_qt,
         )
         assert "No se hizo ningún cambio" in asistente._lbl_progreso_detalle.text()

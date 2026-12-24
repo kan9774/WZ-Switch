@@ -717,16 +717,23 @@ Device Selector oficial. La app **nunca** escribe `FxProperties` ni
    - Combo con las salidas reales (nombre visible + "(Predeterminada)").
      Botón/ícono "Actualizar" para reescanear (si reconectás el dongle).
    - Texto de estado de APO en esa salida y botón de acción según 7.2.
+   - Botón **"Verificar instalación"** (M6): corre el diagnóstico completo en
+     solo lectura y lo muestra chequeo por chequeo: APO instalado (binarios y
+     versión), EQ activo en la salida elegida, `config.txt` válido y apuntando
+     a un perfil existente, hash del estado vs actual, respaldos disponibles y
+     cantidad de perfiles. No escribe nada.
    - Cambiar la salida en el combo la convierte en predeterminada de Windows
      (roles consola y multimedia) y guarda la elección. Mostrar en la línea de
      estado: "Salida cambiada a …".
 3. **Bloque "Perfiles de EQ"**:
    - Encabezado y ayuda corta: "Elegí uno y se aplica al instante".
-   - Grilla de tarjetas (3 columnas; se acomoda sola). Cada tarjeta: nombre
-     visible grande, etiqueta de categoría (`Juego`, `Música`, `Plano`,
-     `Importado`), línea chica gris (`Genérico · sin corrección por modelo`
+   - Pestañas de categoría sobre la lista: `Todos`, `Juego`, `Música`,
+     `Importados` (filtran lo visible; `Plano` aparece en `Todos`).
+   - Lista vertical de filas compactas. Cada fila: tilde si está activa,
+     nombre visible, línea chica gris (`Genérico · sin corrección por modelo`
      para incluidos; `Para: <modelo>` si el importado tiene modelo; si no,
-     `Perfil importado`). Estado activo: borde acento + tilde; hover claro.
+     `Perfil importado`) y etiqueta de categoría (`Juego`, `Música`, `Plano`,
+     `Importado`) a la derecha. Estado activo: borde acento + tilde; hover claro.
    - Un clic en la tarjeta aplica ese perfil (sin doble clic, sin confirmación
      salvo el aviso de modificación externa). Mientras aplica, deshabilitar
      clics repetidos.
@@ -796,6 +803,9 @@ Device Selector oficial. La app **nunca** escribe `FxProperties` ni
 - **Eliminar**: confirmación de 6.
 - **Error de importación**: explica el motivo sin volcar trazas; muestra la
   línea del archivo si aplica.
+- **Verificación (M6)**: título "Verificar instalación"; resumen ("Todo en
+  orden", "Todo funciona, con N aviso(s)" o "Se encontraron N problema(s)") y
+  la lista chequeo por chequeo con su marca de ok/aviso/error.
 - Todos los diálogos con textos en español, botón principal a la derecha.
 
 ## 9. Línea de comandos (Paso 1 en adelante)
@@ -806,7 +816,7 @@ general, `2` requiere confirmación (modificación externa o propuesta de preamp
 sin decidir), `3` no encontrado, `4` validación.
 
 ```
-python -m wzswitch.cli estado [--json]
+python -m wzswitch.cli estado [--verificar] [--json]
 python -m wzswitch.cli perfiles listar [--json]
 python -m wzswitch.cli perfiles aplicar <archivo> [--forzar] [--json]
 python -m wzswitch.cli perfiles importar <ruta> [--modelo "<texto>"]
@@ -828,6 +838,13 @@ actual, respaldos disponibles, salida configurada y salidas activas detectadas.
 flujo normal de 5.1 (respaldo, aviso externo, no-op si no cambia). Un valor
 fuera de 0..+6 o que no sea múltiplo de 0,5 sale con código `4` y no toca
 `config.txt` ni `estado.json`.
+
+`estado --verificar` (M6) informa chequeo por chequeo el diagnóstico de solo
+lectura (APO instalado y versión, EQ activo en la salida elegida, `config.txt`
+válido y apuntando a un perfil existente, hash del estado vs actual, respaldos
+disponibles y cantidad de perfiles). Con `--json` devuelve los mismos datos en
+`datos`. Sale con `0` si no hay problemas y `1` si hay al menos uno; los avisos
+no cambian el código.
 
 ## 10. Manejo de errores (textos claros, sin jerga)
 

@@ -40,6 +40,63 @@ def test_estado_texto(cfg, capsys):
     assert "EQ encendido" in capsys.readouterr().out
 
 
+def test_estado_verificar_texto(cfg, capsys, monkeypatch):
+    from wzswitch import servicio
+
+    diagnostico = {
+        "ok": True,
+        "problemas": 0,
+        "avisos": 0,
+        "chequeos": [
+            {
+                "id": "apo",
+                "titulo": "Equalizer APO instalado",
+                "estado": "ok",
+                "detalle": "Instalado (versión 1.4.2).",
+            }
+        ],
+    }
+    monkeypatch.setattr(servicio, "diagnostico", lambda rutas: diagnostico)
+    codigo = cli.main(_argv(cfg, "estado", "--verificar"))
+    assert codigo == 0
+    salida = capsys.readouterr().out
+    assert "Verificación de la instalación" in salida
+    assert "[OK] Equalizer APO instalado" in salida
+    assert "sin problemas" in salida
+
+
+def test_estado_verificar_json_con_problemas(cfg, capsys, monkeypatch):
+    from wzswitch import servicio
+
+    diagnostico = {
+        "ok": False,
+        "problemas": 1,
+        "avisos": 2,
+        "chequeos": [
+            {
+                "id": "config",
+                "titulo": "config.txt válido",
+                "estado": "error",
+                "detalle": "No se encontró config.txt.",
+            },
+            {
+                "id": "respaldos",
+                "titulo": "Respaldos disponibles",
+                "estado": "aviso",
+                "detalle": "No hay respaldos.",
+            },
+        ],
+    }
+    monkeypatch.setattr(servicio, "diagnostico", lambda rutas: diagnostico)
+    codigo = cli.main(_argv(cfg, "--json", "estado", "--verificar"))
+    assert codigo == 1
+    datos = json.loads(capsys.readouterr().out)
+    assert datos["ok"] is False
+    assert datos["codigo"] == "error"
+    assert datos["datos"]["problemas"] == 1
+    assert [c["id"] for c in datos["datos"]["chequeos"]] == ["config", "respaldos"]
+
+
 # --- perfiles ---
 
 

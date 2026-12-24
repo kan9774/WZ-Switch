@@ -90,6 +90,152 @@ def test_config_valido_sin_archivo(rutas_tmp):
     assert config_apo.config_valido(rutas_tmp) is False
 
 
+# --- diagnóstico completo de M6 ---
+
+
+def _ids(diagnostico):
+    return [c["id"] for c in diagnostico["chequeos"]]
+
+
+def _chequeo(diagnostico, identificador):
+    return next(c for c in diagnostico["chequeos"] if c["id"] == identificador)
+
+
+def _preparar_sano(rutas, salida_apo=True):
+    """Deja config.txt, perfil, hash, respaldo y salida coherentes."""
+    estado = cargar_estado(rutas)
+    estado["salida"] = "{g1}"
+    guardar_estado(rutas, estado)
+
+    perfiles = Path(rutas.perfiles_dir)
+    perfiles.mkdir(parents=True, exist_ok=True)
+    (perfiles / "Juego.txt").write_text(
+        "Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.41\n", encoding="utf-8"
+    )
+    Path(rutas.config_txt).write_text(
+        "Include: wzswitch\\Juego.txt\n", encoding="utf-8"
+    )
+    estado = cargar_estado(rutas)
+    estado["hash_config"] = config_apo.hash_config(rutas)
+    guardar_estado(rutas, estado)
+
+    respaldos = Path(rutas.backups_dir)
+    respaldos.mkdir(parents=True, exist_ok=True)
+    (respaldos / "config_20240101_120000_000.txt").write_text(
+        "x", encoding="utf-8"
+    )
+    return (
+        [_salida(guid="{g1}", apo=salida_apo)],
+        {
+            "instalado": True,
+            "install_dir": "C:\\APO",
+            "config_dir": str(rutas.config_dir),
+            "version": "1.4.2",
+        },
+    )
+
+
+def test_diagnostico_todo_en_orden(rutas_tmp):
+    salidas, info = _preparar_sano(rutas_tmp)
+    diag = servicio.diagnostico(
+        rutas_tmp, salidas=salidas, info_apo=info, existe_archivo=lambda ruta: True
+    )
+    assert diag["ok"] is True
+    assert diag["problemas"] == 0
+    assert diag["avisos"] == 0
+    assert _ids(diag) == ["apo", "salida", "config", "hash", "respaldos", "perfiles"]
+    assert all(c["estado"] == "ok" for c in diag["chequeos"])
+
+
+def test_diagnostico_sin_apo(rutas_tmp):
+    salidas, _info = _preparar_sano(rutas_tmp)
+    diag = servicio.diagnostico(
+        rutas_tmp,
+        salidas=salidas,
+        info_apo={"instalado": False, "version": None},
+        existe_archivo=lambda ruta: False,
+    )
+    assert diag["ok"] is False
+    assert _chequeo(diag, "apo")["estado"] == "error"
+
+
+def test_diagnostico_salida_guardada_desconectada(rutas_tmp):
+    salidas, info = _preparar_sano(rutas_tmp)
+    diag = servicio.diagnostico(
+        rutas_tmp,
+        salidas=[_salida(guid="{otro}", apo=True)],
+        info_apo=info,
+        existe_archivo=lambda ruta: True,
+    )
+    assert diag["ok"] is False
+    assert "no está conectada" in _chequeo(diag, "salida")["detalle"]
+
+
+def test_diagnostico_salida_sin_apo(rutas_tmp):
+    salidas, info = _preparar_sano(rutas_tmp, salida_apo=False)
+    diag = servicio.diagnostico(
+        rutas_tmp, salidas=salidas, info_apo=info, existe_archivo=lambda ruta: True
+    )
+    assert diag["ok"] is False
+    assert "no está activo" in _chequeo(diag, "salida")["detalle"]
+
+
+def test_diagnostico_config_apunta_a_perfil_inexistente(rutas_tmp):
+    salidas, info = _preparar_sano(rutas_tmp)
+    Path(rutas_tmp.config_txt).write_text(
+        "Include: wzswitch\\Fantasma.txt\n", encoding="utf-8"
+    )
+    diag = servicio.diagnostico(
+        rutas_tmp, salidas=salidas, info_apo=info, existe_archivo=lambda ruta: True
+    )
+    assert diag["ok"] is False
+    assert "Fantasma.txt" in _chequeo(diag, "config")["detalle"]
+
+
+def test_diagnostico_hash_distinto_es_aviso(rutas_tmp):
+    salidas, info = _preparar_sano(rutas_tmp)
+    Path(rutas_tmp.config_txt).write_text(
+        "Include: wzswitch\\Juego.txt\n# editado por Peace\n", encoding="utf-8"
+    )
+    diag = servicio.diagnostico(
+        rutas_tmp, salidas=salidas, info_apo=info, existe_archivo=lambda ruta: True
+    )
+    assert diag["ok"] is True  # un aviso no es un problema
+    assert _chequeo(diag, "hash")["estado"] == "aviso"
+    assert "cambió por fuera" in _chequeo(diag, "hash")["detalle"]
+
+
+def test_diagnostico_sin_respaldos_es_aviso(rutas_tmp):
+    salidas, info = _preparar_sano(rutas_tmp)
+    for respaldo in Path(rutas_tmp.backups_dir).glob("config_*.txt"):
+        respaldo.unlink()
+    diag = servicio.diagnostico(
+        rutas_tmp, salidas=salidas, info_apo=info, existe_archivo=lambda ruta: True
+    )
+    assert _chequeo(diag, "respaldos")["estado"] == "aviso"
+
+
+def test_diagnostico_sin_perfiles_es_error(rutas_tmp):
+    salidas, info = _preparar_sano(rutas_tmp)
+    for perfil in Path(rutas_tmp.perfiles_dir).glob("*.txt"):
+        perfil.unlink()
+    diag = servicio.diagnostico(
+        rutas_tmp, salidas=salidas, info_apo=info, existe_archivo=lambda ruta: True
+    )
+    assert _chequeo(diag, "perfiles")["estado"] == "error"
+    assert diag["ok"] is False
+
+
+def test_diagnostico_version_no_soportada_es_aviso(rutas_tmp):
+    salidas, info = _preparar_sano(rutas_tmp)
+    info = dict(info, version="1.3.0")
+    diag = servicio.diagnostico(
+        rutas_tmp, salidas=salidas, info_apo=info, existe_archivo=lambda ruta: True
+    )
+    assert _chequeo(diag, "apo")["estado"] == "aviso"
+    assert diag["ok"] is True
+
+
 # --- reanudación de reinicio pendiente ---
 
 

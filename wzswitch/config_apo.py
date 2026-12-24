@@ -38,7 +38,7 @@ _RE_GUID = re.compile(
 _PLANO = "Plano.txt"
 
 
-def _hash_config(rutas) -> str | None:
+def hash_config(rutas) -> str | None:
     """SHA-256 del `config.txt` actual, o None si no existe."""
     ruta = Path(rutas.config_txt) if rutas.config_txt else None
     if ruta is None or not ruta.exists():
@@ -97,28 +97,42 @@ def _escribir_bytes_atomico(ruta, datos: bytes, reintentos: int = 3, espera: flo
     _escribir_bytes_con_reintentos(Path(ruta), datos, reintentos, espera)
 
 
-def config_valido(rutas) -> bool:
-    """Chequeo básico de M6 (ESPECIFICACION 7.3): `config.txt` existe, se lee
-    y sus `Include:` apuntan a archivos que existen. Solo lectura."""
+def leer_includes(rutas) -> list | None:
+    """Destinos de las líneas `Include:` de config.txt, en orden.
+
+    Devuelve `None` si `config.txt` no existe o no se puede leer. Solo lectura.
+    """
     ruta = Path(rutas.config_txt) if rutas.config_txt else None
     if ruta is None or not ruta.is_file():
-        return False
-    base = Path(rutas.config_dir) if rutas.config_dir else ruta.parent
+        return None
     try:
         texto = ruta.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return False
+        return None
+    destinos = []
     for linea in texto.splitlines():
         linea = linea.strip()
         if not linea or linea.startswith("#"):
             continue
         if linea.lower().startswith("include:"):
-            destino = linea.split(":", 1)[1].strip().strip('"')
-            if not destino:
-                return False
-            incluida = base / destino.replace("/", "\\")
-            if not incluida.is_file():
-                return False
+            destinos.append(linea.split(":", 1)[1].strip().strip('"'))
+    return destinos
+
+
+def config_valido(rutas) -> bool:
+    """Chequeo básico de M6 (ESPECIFICACION 7.3): `config.txt` existe, se lee
+    y sus `Include:` apuntan a archivos que existen. Solo lectura."""
+    destinos = leer_includes(rutas)
+    if destinos is None:
+        return False
+    ruta = Path(rutas.config_txt)
+    base = Path(rutas.config_dir) if rutas.config_dir else ruta.parent
+    for destino in destinos:
+        if not destino:
+            return False
+        incluida = base / destino.replace("/", "\\")
+        if not incluida.is_file():
+            return False
     return True
 
 
@@ -227,7 +241,7 @@ def _aviso_externo(rutas, estado: dict, forzar: bool):
     """Resultado de confirmación si el config cambió por fuera; None si no."""
     if forzar:
         return None
-    hash_actual = _hash_config(rutas)
+    hash_actual = hash_config(rutas)
     base = estado.get("hash_config")
     if base and hash_actual and hash_actual != base:
         return resultado_confirmacion(

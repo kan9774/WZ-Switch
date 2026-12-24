@@ -41,7 +41,12 @@ def _construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--debug", action="store_true", help="Muestra el rastro del error.")
     sub = parser.add_subparsers(dest="comando", required=True)
 
-    sub.add_parser("estado", help="Muestra el estado actual.")
+    p_estado = sub.add_parser("estado", help="Muestra el estado actual.")
+    p_estado.add_argument(
+        "--verificar",
+        action="store_true",
+        help="Diagnóstico chequeo por chequeo (M6), en solo lectura.",
+    )
 
     p_volumen = sub.add_parser(
         "volumen", help="Fija el volumen extra global (0 a +6 dB, pasos de 0,5)."
@@ -263,10 +268,50 @@ def _ejecutar_volumen(args, rutas) -> int:
     )
 
 
+def _ejecutar_verificar(args, rutas) -> int:
+    """M6: `estado --verificar`; informa chequeo por chequeo y sale 1 si hay problemas."""
+    diagnostico = servicio.diagnostico(rutas)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": diagnostico["ok"],
+                    "codigo": "ok" if diagnostico["ok"] else "error",
+                    "mensaje": "Verificación de la instalación.",
+                    "datos": diagnostico,
+                },
+                ensure_ascii=False,
+            )
+        )
+    else:
+        print("Verificación de la instalación:")
+        marcas = {"ok": "OK", "aviso": "AVISO", "error": "ERROR"}
+        for chequeo in diagnostico["chequeos"]:
+            marca = marcas.get(chequeo["estado"], chequeo["estado"])
+            print(f"  [{marca}] {chequeo['titulo']}: {chequeo['detalle']}")
+        if diagnostico["ok"]:
+            print(
+                f"Resultado: sin problemas"
+                + (
+                    f", {diagnostico['avisos']} aviso(s)."
+                    if diagnostico["avisos"]
+                    else "."
+                )
+            )
+        else:
+            print(
+                f"Resultado: {diagnostico['problemas']} problema(s), "
+                f"{diagnostico['avisos']} aviso(s)."
+            )
+    return 0 if diagnostico["ok"] else 1
+
+
 def _ejecutar(args) -> int:
     rutas = resolver_rutas(config_dir=args.config_dir, data_dir=args.data_dir)
 
     if args.comando == "estado":
+        if getattr(args, "verificar", False):
+            return _ejecutar_verificar(args, rutas)
         return _imprimir_estado(args, servicio.obtener_estado(rutas))
     if args.comando == "volumen":
         return _ejecutar_volumen(args, rutas)

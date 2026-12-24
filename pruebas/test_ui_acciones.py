@@ -543,6 +543,42 @@ def test_importar_aplicar_cancela_aviso_externo(ventana, rutas_tmp, datos_dir, m
     assert Path(rutas_tmp.config_txt).read_bytes() == externo
 
 
+def test_verificar_instalacion_muestra_diagnostico(ventana, monkeypatch):
+    diagnostico = {
+        "ok": True,
+        "problemas": 0,
+        "avisos": 0,
+        "chequeos": [
+            {
+                "id": "apo",
+                "titulo": "Equalizer APO instalado",
+                "estado": "ok",
+                "detalle": "Instalado.",
+            }
+        ],
+    }
+    monkeypatch.setattr(servicio, "diagnostico", lambda rutas: diagnostico)
+    mostrados = []
+    monkeypatch.setattr(
+        dialogos, "mostrar_diagnostico", lambda parent, d: mostrados.append(d)
+    )
+    boton = ventana.findChild(QPushButton, "btnVerificarInstalacion")
+    assert boton is not None
+    boton.click()
+    assert mostrados == [diagnostico]
+    assert "todo en orden" in ventana._linea_estado.text().lower()
+
+
+def test_verificar_instalacion_con_problemas(ventana, monkeypatch):
+    diagnostico = {"ok": False, "problemas": 2, "avisos": 1, "chequeos": []}
+    monkeypatch.setattr(servicio, "diagnostico", lambda rutas: diagnostico)
+    monkeypatch.setattr(dialogos, "mostrar_diagnostico", lambda parent, d: None)
+    ventana.findChild(QPushButton, "btnVerificarInstalacion").click()
+    texto = ventana._linea_estado.text()
+    assert "2 problema(s)" in texto
+    assert "1 aviso(s)" in texto
+
+
 # -- diálogo de importación (widget real, offscreen) ------------------------------
 
 
