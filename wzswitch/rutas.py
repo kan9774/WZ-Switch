@@ -17,13 +17,41 @@ def _vista64():
     return winreg.KEY_READ | winreg.KEY_WOW64_64KEY
 
 
+def directorio_recursos() -> Path:
+    """Raíz de los recursos de la app, en desarrollo o dentro del `.exe`.
+
+    En PyInstaller los datos incluidos se extraen en `sys._MEIPASS`; en
+    desarrollo la raíz es la carpeta del proyecto (donde viven `recursos\\` y
+    `vendor\\`). Es la única implementación que usan UI, bandeja e instalación.
+    """
+    if getattr(sys, "frozen", False):
+        base = getattr(sys, "_MEIPASS", None)
+        if base:
+            return Path(base)
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def ruta_recurso(*partes) -> Path | None:
+    """Devuelve la ruta del recurso si existe, o `None` si no está."""
+    candidato = directorio_recursos().joinpath(*partes)
+    return candidato if candidato.exists() else None
+
+
 def detectar_apo() -> dict:
     """Detecta Equalizer APO leyendo SOLO el registro (vista 64 bits).
 
     Devuelve `{"instalado": bool, "install_dir": str|None,
-    "config_dir": str|None, "version": str|None}`. Si no hay clave, no adivina.
+    "config_dir": str|None, "version": str|None, "uninstall_string": str|None}`.
+    Si no hay clave, no adivina.
     """
-    resultado = {"instalado": False, "install_dir": None, "config_dir": None, "version": None}
+    resultado = {
+        "instalado": False,
+        "install_dir": None,
+        "config_dir": None,
+        "version": None,
+        "uninstall_string": None,
+    }
     if sys.platform != "win32":
         return resultado
     import winreg
@@ -39,9 +67,14 @@ def detectar_apo() -> dict:
         pass
 
     version = None
+    uninstall_string = None
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, CLAVE_UNINSTALL_APO, 0, _vista64()) as clave:
             version, _ = winreg.QueryValueEx(clave, "DisplayVersion")
+            try:
+                uninstall_string, _ = winreg.QueryValueEx(clave, "UninstallString")
+            except OSError:
+                uninstall_string = None
     except OSError:
         # Alternativa: buscar la subclave con DisplayName == "Equalizer APO".
         try:
@@ -54,12 +87,17 @@ def detectar_apo() -> dict:
                             nombre, _ = winreg.QueryValueEx(sub, "DisplayName")
                             if str(nombre).strip().lower() == "equalizer apo":
                                 version, _ = winreg.QueryValueEx(sub, "DisplayVersion")
+                                try:
+                                    uninstall_string, _ = winreg.QueryValueEx(sub, "UninstallString")
+                                except OSError:
+                                    uninstall_string = None
                                 break
                     except OSError:
                         continue
         except OSError:
             pass
     resultado["version"] = str(version) if version else None
+    resultado["uninstall_string"] = str(uninstall_string) if uninstall_string else None
     return resultado
 
 

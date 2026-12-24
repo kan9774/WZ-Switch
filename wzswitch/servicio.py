@@ -11,6 +11,7 @@ el asistente de primer uso del Paso 4); en pruebas con `--config-dir` temporal l
 siembra funciona y los incluidos aparecen.
 """
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -511,6 +512,91 @@ def configurar_equipo(rutas, estado=None, procesos=None):
             "juego_aplicado": True,
         },
     )
+
+
+def desinstalar_equipo(rutas, borrar_datos: bool = False):
+    """Desinstalación segura verificada de Equalizer APO (M7).
+
+    Restaura `config_original.txt` en `config.txt`, ejecuta el desinstalador
+    oficial en silencio mediante el helper elevado (`--desinstalar`) y verifica
+    que no queden dispositivos con APO ni claves huérfanas. Conserva SIEMPRE la
+    carpeta de datos `%LocalAppData%\\WZSwitch` (respaldos, papelera, catálogo)
+    salvo que el usuario pida borrarla explícitamente con `borrar_datos=True`.
+    """
+    instalacion_mod.borrar_setup_resultado(rutas.data_dir)
+    lanzado, mensaje = instalacion_mod.lanzar_helper_desinstalacion(rutas.data_dir)
+    if not lanzado:
+        texto = mensaje or "No se pudo lanzar el asistente de desinstalación."
+        _registrar_error_m7(rutas, texto)
+        return resultado_error(texto)
+    resultado_helper = instalacion_mod.esperar_resultado_helper(rutas.data_dir)
+    if resultado_helper is None:
+        texto = "El asistente de desinstalación no respondió. Reintentá desde la app."
+        _registrar_error_m7(rutas, texto)
+        return resultado_error(texto)
+    if not resultado_helper.get("ok"):
+        texto = resultado_helper.get("mensaje") or "La desinstalación falló."
+        _registrar_error_m7(
+            rutas, f"[{resultado_helper.get('paso')}] {texto}"
+        )
+        return resultado_error(
+            texto,
+            datos={"paso": resultado_helper.get("paso")},
+        )
+    datos = {"datos_conservados": not borrar_datos}
+    mensaje_final = resultado_helper.get("mensaje") or "Equalizer APO se desinstaló."
+    if borrar_datos:
+        ok, error = _borrar_carpeta_datos(rutas)
+        if not ok:
+            texto = (
+                "Equalizer APO se desinstaló, pero no se pudieron borrar los datos "
+                f"de WZ Switch: {error}"
+            )
+            _registrar_error_m7(rutas, texto)
+            return resultado_error(texto, datos=datos)
+        mensaje_final += " Se borraron los datos y respaldos de WZ Switch."
+    else:
+        mensaje_final += (
+            " Se conservaron los datos y respaldos de WZ Switch en "
+            f"{rutas.data_dir}."
+        )
+    return resultado_ok(mensaje_final, datos)
+
+
+def _borrar_carpeta_datos(rutas) -> tuple[bool, str | None]:
+    """Borra la carpeta de datos de WZ Switch solo si existe; nunca eleva."""
+    try:
+        carpeta_datos = Path(rutas.data_dir)
+        if carpeta_datos.exists():
+            shutil.rmtree(carpeta_datos)
+    except OSError as error:
+        return False, str(error)
+    return True, None
+
+
+def borrar_datos_wzswitch(rutas):
+    """Borra los datos y respaldos de WZ Switch tras un pedido explícito.
+
+    No toca Equalizer APO ni su desinstalador; se ofrece por separado al
+    terminar la desinstalación (M7) para que conservar respaldos sea el
+    comportamiento por defecto.
+    """
+    ok, error = _borrar_carpeta_datos(rutas)
+    if not ok:
+        texto = f"No se pudieron borrar los datos de WZ Switch: {error}"
+        _registrar_error_m7(rutas, texto)
+        return resultado_error(texto)
+    return resultado_ok("Se borraron los datos y respaldos de WZ Switch.")
+
+
+def _registrar_error_m7(rutas, texto: str) -> None:
+    """Agrega el detalle de un fallo de desinstalación a `registro.log`."""
+    try:
+        from .rutas import registrar_error
+
+        registrar_error(rutas, f"M7 desinstalar: {texto}")
+    except Exception:
+        pass
 
 
 def comprobar_reinicio_pendiente(rutas, salidas=None):

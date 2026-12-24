@@ -6,7 +6,6 @@ una carpeta temporal bajo `%TEMP%` y no toca la configuración real de APO.
 """
 
 import shutil
-import sys
 import tempfile
 from pathlib import Path
 
@@ -16,36 +15,21 @@ from PySide6.QtWidgets import QApplication
 
 from .. import servicio
 from ..atajos import GestorAtajos
-from ..rutas import resolver_rutas
+from ..rutas import resolver_rutas, ruta_recurso
 from .ventana import Ventana
 
 NOMBRE_INSTANCIA = "WZSwitch-Instancia"
 
 
-def _ruta_recurso(*partes):
-    """Resuelve un recurso en desarrollo o dentro del `.exe` de PyInstaller."""
-    candidatos = []
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        candidatos.append(Path(meipass).joinpath(*partes))
-    aqui = Path(__file__).resolve().parent  # wzswitch/ui
-    candidatos.append(aqui.joinpath(*partes))
-    candidatos.append(aqui.parent.parent.joinpath(*partes))  # raíz del proyecto
-    for candidato in candidatos:
-        if candidato.exists():
-            return candidato
-    return None
-
-
 def _aplicar_estilo(app: QApplication):
     app.setStyle("Fusion")
-    qss = _ruta_recurso("estilos.qss")
+    qss = ruta_recurso("wzswitch", "ui", "estilos.qss")
     if qss is not None:
         app.setStyleSheet(qss.read_text(encoding="utf-8"))
 
 
 def _aplicar_icono(app: QApplication):
-    ico = _ruta_recurso("recursos", "wzswitch.ico")
+    ico = ruta_recurso("recursos", "wzswitch.ico")
     if ico is None:
         return
     icono = QIcon(str(ico))

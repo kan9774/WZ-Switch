@@ -3,8 +3,8 @@
 Solo biblioteca estándar y la lógica de `wzswitch`; nunca importa PySide6.
 
 Comandos: `estado`, `volumen`, `perfiles listar|aplicar|importar|eliminar`,
-`deshacer`, `salidas listar|usar`, `configurar`. Flags globales `--config-dir`,
-`--data-dir`, `--json`, `--debug` (van antes del comando).
+`deshacer`, `salidas listar|usar`, `configurar`, `desinstalar`. Flags globales
+`--config-dir`, `--data-dir`, `--json`, `--debug` (van antes del comando).
 
 Códigos de salida: ok→0, error→1, requiere_confirmacion→2, no_encontrado→3,
 validacion→4.
@@ -96,6 +96,20 @@ def _construir_parser() -> argparse.ArgumentParser:
             "concede permisos de escritura y abre el selector oficial. No "
             "escribe FxProperties."
         ),
+    )
+
+    p_desinstalar = sub.add_parser(
+        "desinstalar",
+        help=(
+            "Desinstalación segura (M7): restaura config.txt, ejecuta el "
+            "desinstalador oficial de Equalizer APO y verifica que no queden "
+            "restos. Conserva los datos de WZ Switch salvo --borrar-datos."
+        ),
+    )
+    p_desinstalar.add_argument(
+        "--borrar-datos",
+        action="store_true",
+        help="Borra también la carpeta de datos de WZ Switch (por defecto se conserva).",
     )
 
     return parser
@@ -323,6 +337,11 @@ def _ejecutar(args) -> int:
         return _ejecutar_salidas(args, rutas)
     if args.comando == "configurar":
         return _ejecutar_configurar(args, rutas)
+    if args.comando == "desinstalar":
+        return _imprimir_resultado(
+            args,
+            servicio.desinstalar_equipo(rutas, borrar_datos=bool(args.borrar_datos)),
+        )
     return 1
 
 

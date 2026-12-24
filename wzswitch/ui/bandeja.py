@@ -6,12 +6,11 @@ las acciones delegan en la ventana, que reutiliza `servicio.py` y el flujo
 normal de confirmaciones. No se escribe ninguna clave de autoarranque.
 """
 
-import sys
-from pathlib import Path
-
 from PySide6.QtCore import QObject
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from ..rutas import ruta_recurso
 
 TITULO = "WZ Switch"
 AVISO_BANDEJA = (
@@ -30,16 +29,11 @@ def icono_bandeja() -> QIcon:
     app = QApplication.instance()
     if app is not None and not app.windowIcon().isNull():
         return app.windowIcon()
-    candidatos = []
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        candidatos.append(Path(meipass) / "recursos" / "wzswitch.ico")
-    candidatos.append(Path(__file__).resolve().parents[2] / "recursos" / "wzswitch.ico")
-    for ruta in candidatos:
-        if ruta.exists():
-            icono = QIcon(str(ruta))
-            if not icono.isNull():
-                return icono
+    ruta = ruta_recurso("recursos", "wzswitch.ico")
+    if ruta is not None:
+        icono = QIcon(str(ruta))
+        if not icono.isNull():
+            return icono
     return QIcon()
 
 

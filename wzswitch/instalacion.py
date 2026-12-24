@@ -29,6 +29,7 @@ import winreg
 from pathlib import Path
 
 from . import util
+from .rutas import directorio_recursos
 
 # Patrón del instalador vendorizado (D3: el archivo puede llamarse
 # `EqualizerAPO-x64-1.4.2.exe` o `EqualizerAPO64-1.4.2.exe`).
@@ -211,6 +212,182 @@ def borrar_setup_resultado(data_dir) -> None:
 def valor_runonce(app_path) -> str:
     """Valor de la entrada `RunOnce` que relanza la app una sola vez tras el reinicio."""
     return f'"{app_path}"'
+
+
+# -------------------------------------------------------------- M7 desinstalación
+
+NOMBRE_DESINSTALADOR = "Uninstall.exe"
+
+
+def _parsear_comando_registro(texto) -> str | None:
+    """Extrae la ruta del ejecutable de un `UninstallString` del registro."""
+    limpio = str(texto or "").strip()
+    if not limpio:
+        return None
+    if limpio.startswith('"'):
+        fin = limpio.find('"', 1)
+        return limpio[1:fin] if fin != -1 else limpio[1:]
+    indice = limpio.lower().find(".exe")
+    if indice != -1:
+        return limpio[: indice + 4].strip()
+    return limpio.split()[0]
+
+
+def ruta_desinstalador(info_registro, existe_archivo=None) -> Path | None:
+    """Localiza el desinstalador oficial de Equalizer APO (solo lectura).
+
+    Usa `UninstallString` del registro si está en `info_registro` y, si no,
+    `Uninstall.exe` dentro de `install_dir`. `existe_archivo` es inyectable
+    para pruebas (nunca se ejecuta ni se toca el registro acá).
+    """
+    if existe_archivo is None:
+        existe_archivo = os.path.isfile
+    info = info_registro or {}
+    candidatos = []
+    ruta_registro = _parsear_comando_registro(info.get("uninstall_string"))
+    if ruta_registro:
+        candidatos.append(ruta_registro)
+    install_dir = info.get("install_dir")
+    if install_dir:
+        base = str(install_dir).rstrip("\\/")
+        if base:
+            candidatos.append(os.path.join(base, NOMBRE_DESINSTALADOR))
+            candidatos.append(os.path.join(base, NOMBRE_DESINSTALADOR.lower()))
+    vistos = set()
+    for candidato in candidatos:
+        if candidato in vistos:
+            continue
+        vistos.add(candidato)
+        if existe_archivo(candidato):
+            return Path(candidato)
+    return None
+
+
+def comando_desinstalacion(desinstalador, install_dir) -> list:
+    """Argumentos silenciosos del desinstalador oficial (NSIS `_?=`/`/S`)."""
+    comando = [str(desinstalador), "/S"]
+    if install_dir:
+        comando.append(f"_?={install_dir}")
+    return comando
+
+
+def ejecutar_desinstalacion(desinstalador, install_dir, timeout=300) -> tuple[bool, str | None]:
+    """Ejecuta el desinstalador oficial en silencio y espera el resultado."""
+    try:
+        proc = _ejecutar(
+            comando_desinstalacion(desinstalador, install_dir), timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        return False, (
+            "La desinstalación de Equalizer APO tardó demasiado. Cerrá el "
+            "desinstalador si quedó abierto y reintentá."
+        )
+    except OSError as error:
+        return False, f"No se pudo ejecutar el desinstalador: {error}"
+    if proc.returncode in (0, 3010):
+        return True, None
+    return False, (
+        "El desinstalador de Equalizer APO terminó con código "
+        f"{proc.returncode}."
+    )
+
+
+def restaurar_config_original(data_dir, config_dir) -> tuple[bool, str | None]:
+    """Restaura `backups\\config_original.txt` sobre `config.txt` (M7).
+
+    Devuelve `(ok, aviso)`: si no hay original o carpeta de configuración,
+    devuelve `ok=True` con un aviso y no toca `config.txt`. Nunca modifica el
+    respaldo original ni otros archivos de la carpeta `config`.
+    """
+    original = Path(data_dir) / "backups" / "config_original.txt"
+    if not config_dir:
+        return True, "No hay carpeta de configuración de Equalizer APO; no se restauró config.txt."
+    if not original.is_file():
+        return True, "No se encontró config_original.txt; config.txt no se modificó."
+    try:
+        datos = original.read_bytes()
+        from . import config_apo
+
+        config_apo._escribir_bytes_atomico(Path(config_dir) / "config.txt", datos)
+    except OSError as error:
+        return False, f"No se pudo restaurar config.txt: {error}"
+    return True, None
+
+
+def verificar_desinstalacion(info_evaluado=None, salidas=None) -> dict:
+    """Verifica en solo lectura que no queden restos de APO (M7).
+
+    Comprueba que no siga instalado, que no quede una clave de registro
+    huérfana y que ninguna salida activa conserve Equalizer APO. `info_evaluado`
+    (salida de `registro_apo.estado_instalacion`) y `salidas` son inyectables
+    para pruebas; nunca se borra ni modifica el registro.
+    """
+    if info_evaluado is None:
+        from . import registro_apo
+
+        info_evaluado = registro_apo.estado_instalacion()
+    if salidas is None:
+        from . import dispositivos
+
+        try:
+            salidas = dispositivos.listar_salidas()
+        except Exception:
+            salidas = []
+    info = info_evaluado or {}
+    activos = []
+    for salida in salidas or []:
+        if getattr(salida, "tiene_apo", False):
+            activos.append(getattr(salida, "nombre", None) or getattr(salida, "guid", "?"))
+    sigue_instalado = bool(info.get("instalado"))
+    clave_huerfana = bool(info.get("huerfana")) or (
+        bool(info.get("clave")) and not sigue_instalado
+    )
+    problemas = []
+    if sigue_instalado:
+        problemas.append("Equalizer APO sigue instalado.")
+    if clave_huerfana:
+        problemas.append(
+            "Quedó una clave de registro de Equalizer APO sin archivos (huérfana)."
+        )
+    if activos:
+        problemas.append(
+            "Quedaron salidas con Equalizer APO activo: " + ", ".join(activos) + "."
+        )
+    return {
+        "ok": not problemas,
+        "problemas": problemas,
+        "salidas_con_apo": activos,
+        "clave_huerfana": clave_huerfana,
+        "sigue_instalado": sigue_instalado,
+    }
+
+
+def argumentos_desinstalador(data_dir) -> list:
+    """Argumentos internos del helper elevado de desinstalación (M7)."""
+    return ["--desinstalar", "--data-dir", str(data_dir)]
+
+
+def lanzar_helper_desinstalacion(
+    data_dir, _shell=None, _ultimo_error=None
+) -> tuple[bool, str | None]:
+    """Relanza la app elevada para desinstalar de forma segura (M7)."""
+    shell = _shell or _shell_execute
+    errores = _ultimo_error or _ultimo_error_nativo
+    args = argumentos_desinstalador(data_dir)
+    if getattr(sys, "frozen", False):
+        archivo = sys.executable
+        cwd = None
+        params = _params_relanzamiento(args)
+    else:
+        archivo = sys.executable
+        cwd = str(Path(__file__).resolve().parent.parent)
+        params = _params_relanzamiento(["-m", "wzswitch", *args])
+    ret = shell("runas", archivo, params, cwd)
+    if ret is not None and ret > 32:
+        return True, None
+    if errores() == 1223:
+        return False, "No se hizo ningún cambio. Podés intentarlo de nuevo."
+    return False, "Windows no pudo pedir el permiso de administrador."
 
 
 # ------------------------------------------------------- efectos de sistema
@@ -427,12 +604,7 @@ def abrir_selector_official(install_dir) -> bool:
 
 def _directorio_vendor() -> Path:
     """Carpeta `vendor/`: empaquetada cuando la app está congelada, del repo si no."""
-    if getattr(sys, "frozen", False):
-        base = getattr(sys, "_MEIPASS", None)
-        if base:
-            return Path(base) / "vendor"
-        return Path(sys.executable).parent / "vendor"
-    return Path(__file__).resolve().parent.parent / "vendor"
+    return directorio_recursos() / "vendor"
 
 
 def _escribir_resultado(data_dir, ok: bool, paso: str, mensaje: str) -> None:
@@ -527,4 +699,83 @@ def ejecutar_modo_helper(usuario, data_dir) -> int:
         "listo",
         "Equalizer APO quedó instalado y WZ Switch tiene permiso de escritura.",
     )
+    return 0
+
+
+def ejecutar_modo_desinstalador(data_dir) -> int:
+    """Cuerpo del helper elevado de desinstalación segura (`--desinstalar`, M7).
+
+    Verifica elevación → restaura `config_original.txt` sobre `config.txt` →
+    ejecuta el desinstalador oficial de APO en silencio (`/S _?=<carpeta>`) →
+    verifica en solo lectura que no queden APO activo, dispositivos con APO ni
+    claves huérfanas. Nunca borra `%LocalAppData%\\WZSwitch` (los datos se
+    conservan salvo pedido explícito aparte) ni escribe el registro.
+    """
+    data_dir = Path(data_dir)
+    if not es_admin():
+        _escribir_resultado(
+            data_dir,
+            False,
+            "permiso",
+            "El asistente necesita permiso de administrador. No se hizo ningún cambio.",
+        )
+        return 1
+
+    from . import registro_apo
+
+    info = registro_apo.estado_instalacion()
+    ok, aviso = restaurar_config_original(data_dir, info.get("config_dir"))
+    if not ok:
+        _escribir_resultado(
+            data_dir, False, "restaurar", aviso or "No se pudo restaurar config.txt."
+        )
+        return 1
+
+    if not info.get("instalado") and not info.get("huerfana"):
+        mensaje = "Equalizer APO ya no estaba instalado; no había nada para desinstalar."
+        if aviso:
+            mensaje += " " + aviso
+        _escribir_resultado(data_dir, True, "listo", mensaje)
+        return 0
+
+    desinstalador = ruta_desinstalador(info)
+    if desinstalador is None:
+        if info.get("huerfana"):
+            mensaje = (
+                "No se encontró Uninstall.exe para reparar la clave huérfana de "
+                "Equalizer APO. No se borra el registro automáticamente."
+            )
+        else:
+            mensaje = (
+                "No se encontró el desinstalador oficial de Equalizer APO "
+                "(Uninstall.exe)."
+            )
+        _escribir_resultado(data_dir, False, "desinstalador", mensaje)
+        return 1
+
+    ok, mensaje = ejecutar_desinstalacion(desinstalador, info.get("install_dir"))
+    if not ok:
+        _escribir_resultado(
+            data_dir,
+            False,
+            "desinstalacion",
+            mensaje or "No se pudo desinstalar Equalizer APO.",
+        )
+        return 1
+
+    verificacion = verificar_desinstalacion()
+    if not verificacion["ok"]:
+        _escribir_resultado(
+            data_dir,
+            False,
+            "verificacion",
+            " ".join(verificacion["problemas"]),
+        )
+        return 1
+
+    if aviso is None:
+        mensaje = "Equalizer APO se desinstaló y config.txt volvió a como estaba."
+    else:
+        mensaje = "Equalizer APO se desinstaló. " + aviso
+    _escribir_resultado(data_dir, True, "listo", mensaje)
     return 0
