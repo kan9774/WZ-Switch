@@ -950,7 +950,7 @@ def test_deshacer_desde_ui(ventana, rutas_tmp):
     ventana._accion_deshacer()
     assert _contenido_config(rutas_tmp) == CONFIG_ORIGINAL
     # Sin Include restaurable: perfil_activo queda None.
-    assert _linea_estado(ventana) == "Se restauró la configuración anterior."
+    assert _linea_estado(ventana) == "Configuración anterior restaurada."
     btn = ventana.findChild(QPushButton, "btnDeshacer")
     assert not btn.isEnabled()
     assert btn.toolTip() == "No hay nada para deshacer"
@@ -966,7 +966,7 @@ def test_aviso_externo_deshacer(ventana, rutas_tmp, monkeypatch):
     assert len(llamadas) == 1
     assert "config.txt" in llamadas[0]
     assert _contenido_config(rutas_tmp) == CONFIG_ORIGINAL
-    assert _linea_estado(ventana) == "Se restauró la configuración anterior."
+    assert _linea_estado(ventana) == "Configuración anterior restaurada."
 
 
 def test_deshacer_sin_respaldos_muestra_mensaje_del_servicio(ventana_fresca):

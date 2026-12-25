@@ -121,7 +121,12 @@ def test_alternar_eq_activa_y_desactiva(rutas_tmp):
 
 def test_siguiente_perfil_cicla(rutas_tmp):
     servicio.listar_perfiles(rutas_tmp)  # siembra incluidos
-    nombres = [p["archivo"] for p in servicio.listar_perfiles(rutas_tmp)]
+    # ESPECIFICACION 5.4: solo entre perfiles con filtros (excluye Plano).
+    nombres = [
+        p["archivo"]
+        for p in servicio.listar_perfiles(rutas_tmp)
+        if p["archivo"] != "Plano.txt"
+    ]
 
     # estado inicial: ultimo_perfil = Juego.txt (índice 0) -> siguiente = índice 1
     r1 = servicio.siguiente_perfil(rutas_tmp)
@@ -135,7 +140,11 @@ def test_siguiente_perfil_cicla(rutas_tmp):
 
 def test_siguiente_perfil_da_vuelta_al_inicio(rutas_tmp):
     servicio.listar_perfiles(rutas_tmp)
-    nombres = [p["archivo"] for p in servicio.listar_perfiles(rutas_tmp)]
+    nombres = [
+        p["archivo"]
+        for p in servicio.listar_perfiles(rutas_tmp)
+        if p["archivo"] != "Plano.txt"
+    ]
     ultimo = nombres[-1]
 
     from wzswitch.estado import guardar_estado
@@ -147,6 +156,44 @@ def test_siguiente_perfil_da_vuelta_al_inicio(rutas_tmp):
     resultado = servicio.siguiente_perfil(rutas_tmp)
     assert resultado.ok
     assert servicio.obtener_estado(rutas_tmp)["perfil_activo"] == nombres[0]
+
+
+def test_siguiente_perfil_desde_plano_va_al_primero_con_filtros(rutas_tmp):
+    servicio.listar_perfiles(rutas_tmp)  # siembra incluidos
+    servicio.aplicar_perfil(rutas_tmp, "Plano.txt")
+    assert servicio.obtener_estado(rutas_tmp)["perfil_activo"] == "Plano.txt"
+
+    resultado = servicio.siguiente_perfil(rutas_tmp)
+    assert resultado.ok
+    assert servicio.obtener_estado(rutas_tmp)["perfil_activo"] == "Juego.txt"
+
+
+def test_siguiente_perfil_excluye_perfiles_sin_filtros_activos(rutas_tmp):
+    servicio.listar_perfiles(rutas_tmp)
+    # Un importado válido y otro con todos los filtros OFF/no válidos.
+    from wzswitch.catalogo import sincronizar_catalogo
+
+    carpeta = Path(rutas_tmp.perfiles_dir)
+    (carpeta / "zz_valido.txt").write_text(
+        "Filter 1: ON PK Fc 1000 Hz Gain 1 dB Q 1.41\n", encoding="utf-8"
+    )
+    (carpeta / "aa_apagado.txt").write_text(
+        "Filter 1: OFF PK Fc 1000 Hz Gain 1 dB Q 1.41\n", encoding="utf-8"
+    )
+    sincronizar_catalogo(rutas_tmp)
+    servicio.aplicar_perfil(rutas_tmp, "zz_valido.txt")
+
+    resultado = servicio.siguiente_perfil(rutas_tmp)
+    assert resultado.ok
+    # Saltea Plano y aa_apagado y vuelve al primer perfil incluido con filtros.
+    assert servicio.obtener_estado(rutas_tmp)["perfil_activo"] == "Juego.txt"
+
+
+def test_siguiente_perfil_sin_perfiles_con_filtros_es_error(rutas_tmp, monkeypatch):
+    monkeypatch.setattr(servicio, "_asegurar_incluidos", lambda r: None)
+    resultado = servicio.siguiente_perfil(rutas_tmp)
+    assert not resultado.ok
+    assert "con filtros" in resultado.mensaje.lower()
 
 
 # --- importar (con aplicar) ---

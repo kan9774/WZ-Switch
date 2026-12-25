@@ -74,14 +74,14 @@ _RE_FILTER = re.compile(r"^\s*Filter\s*(\d+)?\s*:\s*(.*)$", re.IGNORECASE)
 # `Channel: all` es neutro; otro canal se rechaza al importar (ESPECIFICACION 3.1).
 _RE_CHANNEL = re.compile(r"^\s*Channel\s*:\s*(.*)$", re.IGNORECASE)
 _RE_ON_OFF = re.compile(r"^(ON|OFF)\b", re.IGNORECASE)
-_RE_FC = re.compile(r"\bFc\s*([+-]?\d+(?:[.,]\d+)?)\s*Hz\b", re.IGNORECASE)
-_RE_GAIN = re.compile(r"\bGain\s*([+-]?\d+(?:[.,]\d+)?)\s*dB\b", re.IGNORECASE)
-_RE_Q = re.compile(r"\bQ\s*([+-]?\d+(?:[.,]\d+)?)\b", re.IGNORECASE)
+_RE_FC = re.compile(r"\bFc\s*([+-]?\d+(?:\.\d+)?)\s*Hz\b", re.IGNORECASE)
+_RE_GAIN = re.compile(r"\bGain\s*([+-]?\d+(?:\.\d+)?)\s*dB\b", re.IGNORECASE)
+_RE_Q = re.compile(r"\bQ\s*([+-]?\d+(?:\.\d+)?)\b", re.IGNORECASE)
 # Detección de un `Preamp:` con coma decimal, para el mensaje claro de rechazo.
 _RE_PREAMP_INICIO = re.compile(r"^\s*Preamp\s*:", re.IGNORECASE)
 _RE_COMA_DECIMAL = re.compile(r"\d\s*,\s*\d")
 # Pendiente en dB/octava al inicio de LSC/HSC (forma no soportada para preamp).
-_RE_PENDIENTE_SHELF = re.compile(r"^\s*[+-]?\d+(?:[.,]\d+)?\s*dB\b", re.IGNORECASE)
+_RE_PENDIENTE_SHELF = re.compile(r"^\s*[+-]?\d+(?:\.\d+)?\s*dB\b", re.IGNORECASE)
 
 
 def mensaje_channel_no_soportado(directivas) -> str | None:
@@ -130,9 +130,9 @@ def leer_texto(ruta) -> str:
 
 
 def _numero_a_float(texto: str) -> float | None:
-    """Convierte un número con punto o coma decimal; None si no es numérico."""
+    """Convierte un número con punto decimal; None si no es numérico."""
     try:
-        return float(texto.replace(",", "."))
+        return float(texto)
     except ValueError:
         return None
 

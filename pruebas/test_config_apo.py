@@ -217,6 +217,131 @@ def test_deshacer_aviso_externo_sin_forzar(rutas):
     assert resultado.datos["motivo"] == "config_modificado"
 
 
+def test_deshacer_sin_respaldos_ignora_aviso_externo(rutas):
+    # Sin respaldos no hay nada que restaurar: no pide confirmación externa.
+    estado = cargar_estado(rutas)
+    estado["hash_config"] = "hash-de-otra-cosa"
+    Path(rutas.config_txt).write_bytes(b"# modificado por fuera\n")
+
+    resultado = config_apo.deshacer(rutas, estado)
+    assert resultado.ok
+    assert resultado.datos["deshizo"] is False
+    assert resultado.mensaje == "No hay cambios para deshacer."
+    assert Path(rutas.config_txt).read_bytes() == b"# modificado por fuera\n"
+
+
+def test_deshacer_todos_huerfanos_no_consume_ni_valida_aviso_externo(rutas):
+    # Un respaldo huérfano se mueve a usados; si no queda ninguno restaurable,
+    # devuelve «No hay cambios para deshacer.», sin tocar config.txt.
+    _poner_respaldo(rutas, _RESPALDO, "Include: wzswitch\\Borrado.txt\n")
+    estado = cargar_estado(rutas)
+    estado["hash_config"] = "hash-de-otra-cosa"
+    Path(rutas.config_txt).write_bytes(b"# modificado por fuera\n")
+
+    resultado = config_apo.deshacer(rutas, estado)
+    assert resultado.ok
+    assert resultado.datos["deshizo"] is False
+    assert resultado.mensaje == "No hay cambios para deshacer."
+    assert _fechados(rutas) == []
+    assert (Path(rutas.usados_dir) / _RESPALDO).exists()
+    assert Path(rutas.config_txt).read_bytes() == b"# modificado por fuera\n"
+
+
+# --- validación de perfiles antes de aplicar (ESPECIFICACION 3.4/5.1) ---
+
+
+def _escribir_perfil(rutas, nombre, texto):
+    ruta = Path(rutas.perfiles_dir) / nombre
+    ruta.write_text(texto, encoding="utf-8")
+    return ruta
+
+
+def test_aplicar_rechaza_perfil_con_todos_los_filtros_off(rutas):
+    _escribir_perfil(
+        rutas,
+        "apagado.txt",
+        "Filter 1: OFF PK Fc 1000 Hz Gain 3 dB Q 1.41\n",
+    )
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, cargar_estado(rutas), "apagado.txt"
+    )
+    assert not resultado.ok
+    assert resultado.codigo == "validacion"
+    assert "filtro activo" in resultado.mensaje.lower()
+    assert _leer_config(rutas) == "# config original\n"
+
+
+def test_aplicar_rechaza_perfil_sin_filtros(rutas):
+    _escribir_perfil(rutas, "vacio.txt", "# solo comentario\n")
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, cargar_estado(rutas), "vacio.txt"
+    )
+    assert not resultado.ok
+    assert resultado.codigo == "validacion"
+    assert "filtro activo" in resultado.mensaje.lower()
+
+
+def test_aplicar_rechaza_directiva_desconocida(rutas):
+    _escribir_perfil(
+        rutas,
+        "raro.txt",
+        "Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.41\nAlgoRaro: 1\n",
+    )
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, cargar_estado(rutas), "raro.txt"
+    )
+    assert not resultado.ok
+    assert resultado.codigo == "validacion"
+    assert "líneas que no son" in resultado.mensaje
+
+
+def test_aplicar_rechaza_canal_distinto_de_all(rutas):
+    _escribir_perfil(
+        rutas,
+        "canal.txt",
+        "Channel: L\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.41\n",
+    )
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, cargar_estado(rutas), "canal.txt"
+    )
+    assert not resultado.ok
+    assert resultado.codigo == "validacion"
+    assert "Channel: all" in resultado.mensaje
+
+
+def test_aplicar_rechaza_preamp_con_coma(rutas):
+    _escribir_perfil(
+        rutas,
+        "coma.txt",
+        "Preamp: -3,5 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.41\n",
+    )
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, cargar_estado(rutas), "coma.txt"
+    )
+    assert not resultado.ok
+    assert resultado.codigo == "validacion"
+    assert "coma" in resultado.mensaje.lower()
+
+
+def test_aplicar_rechaza_incluido_alterado_sin_filtros(rutas):
+    # Ya no hay atajo por nombre: el incluido se valida igual que cualquier otro.
+    _escribir_perfil(rutas, "Juego.txt", "# sin filtros\n")
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, cargar_estado(rutas), "Juego.txt"
+    )
+    assert not resultado.ok
+    assert resultado.codigo == "validacion"
+    assert "filtro activo" in resultado.mensaje.lower()
+
+
+def test_aplicar_permite_plano_sin_filtros(rutas):
+    resultado = config_apo.aplicar_perfil_a_config(
+        rutas, cargar_estado(rutas), "Plano.txt"
+    )
+    assert resultado.ok
+    assert _leer_config(rutas) == "Include: wzswitch\\Plano.txt\n"
+
+
 # --- M2: escritura robusta de config.txt ---
 
 

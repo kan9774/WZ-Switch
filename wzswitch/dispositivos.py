@@ -58,7 +58,7 @@ def _nombre_desde_properties(props: dict) -> str:
     dispositivo = str(dispositivo).strip() if dispositivo not in (None, "") else ""
     if visible and dispositivo:
         return f"{visible} ({dispositivo})"
-    return visible or dispositivo or "Dispositivo sin nombre"
+    return visible or dispositivo or "Salida de audio"
 
 
 def _apo_activo_desde_fx(fx: dict) -> bool:

@@ -528,7 +528,7 @@ class Ventana(QMainWindow):
                         )
                     else:
                         self.mostrar_estado(
-                            "Se restauró la configuración anterior.", "ok"
+                            "Configuración anterior restaurada.", "ok"
                         )
             else:
                 self.refrescar()

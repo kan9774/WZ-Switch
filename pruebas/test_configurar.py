@@ -7,6 +7,7 @@ S12: nunca registro ni audio real).
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -47,6 +48,22 @@ def _info(
 
 def _no_lanza(*args, **kwargs):
     raise AssertionError("no se debe lanzar el helper en este caso")
+
+
+def _helper_ok(monkeypatch, llamadas=None):
+    """Simula un helper elevado que termina bien (nunca eleva de verdad)."""
+    def fake_lanzar(usuario, data_dir):
+        if llamadas is not None:
+            llamadas.append((usuario, str(data_dir)))
+        return True, None
+
+    monkeypatch.setattr(instalacion, "obtener_usuario", lambda: "PC\\CARLOS")
+    monkeypatch.setattr(instalacion, "lanzar_helper", fake_lanzar)
+    monkeypatch.setattr(
+        instalacion,
+        "esperar_resultado_helper",
+        lambda data_dir, **kwargs: {"ok": True, "paso": "listo", "mensaje": "Listo"},
+    )
 
 
 # ----------------------------------------------------------------- servicio
@@ -219,7 +236,37 @@ def test_configurar_helper_no_responde(rutas_tmp, monkeypatch):
     assert "no respondió" in resultado.mensaje
 
 
+def test_configurar_con_apo_142_instalado_no_reinstala(rutas_tmp, monkeypatch):
+    """Ya hay APO 1.4.2: igual se pide el UAC para permisos (el helper no
+    reinstala: ver test_modo_helper_ya_instalado_da_permisos), se siembran
+    incluidos, se aplica Juego y se marca el primer uso."""
+    llamadas = []
+    _helper_ok(monkeypatch, llamadas)
+    monkeypatch.setattr(
+        registro_apo,
+        "estado_instalacion",
+        lambda *a, **k: _info(
+            instalado=True,
+            version="1.4.2",
+            config_dir=str(rutas_tmp.config_dir),
+            install_dir=str(rutas_tmp.config_dir),
+        ),
+    )
+
+    resultado = servicio.configurar_equipo(rutas_tmp, procesos=[])
+
+    assert resultado.ok, resultado.mensaje
+    assert llamadas == [("PC\\CARLOS", str(rutas_tmp.data_dir))]
+    estado = cargar_estado(rutas_tmp)
+    assert estado["primer_uso_completo"] is True
+    assert estado.get("perfil_activo") == "Juego.txt"
+    assert estado["version_apo_configurada"] == "1.4.2"
+    assert (Path(rutas_tmp.config_dir) / "wzswitch" / "Juego.txt").is_file()
+    assert (Path(rutas_tmp.backups_dir) / "config_original.txt").is_file()
+
+
 def test_configurar_version_limitada_avisa_pero_configura(rutas_tmp, monkeypatch):
+    _helper_ok(monkeypatch)
     monkeypatch.setattr(
         registro_apo,
         "estado_instalacion",
@@ -242,6 +289,7 @@ def test_configurar_version_limitada_avisa_pero_configura(rutas_tmp, monkeypatch
 
 
 def test_configurar_si_la_aplicacion_pide_confirmacion_no_marca(rutas_tmp, monkeypatch):
+    _helper_ok(monkeypatch)
     monkeypatch.setattr(
         registro_apo,
         "estado_instalacion",

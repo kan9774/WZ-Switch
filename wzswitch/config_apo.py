@@ -13,7 +13,11 @@ from pathlib import Path
 
 from .estado import guardar_estado
 from .modelos import resultado_confirmacion, resultado_error, resultado_ok
-from .perfiles import es_incluido_conocido, mensaje_preamp_con_coma, parsear_archivo
+from .perfiles import (
+    mensaje_channel_no_soportado,
+    mensaje_preamp_con_coma,
+    parsear_archivo,
+)
 from .util import sha256_bytes, sello_tiempo, validar_nombre_perfil
 
 MAX_RESPALDOS = 50
@@ -176,20 +180,28 @@ def _asegurar_original(rutas) -> None:
 
 
 def _perfil_valido(ruta, archivo: str) -> tuple[bool, str | None]:
-    """`(True, None)` si `archivo` es un perfil de APO usable; `(False, motivo)` si no."""
-    if es_incluido_conocido(archivo):
-        return True, None
+    """`(True, None)` si `archivo` es un perfil de APO usable; `(False, motivo)` si no.
+
+    Valida siempre el contenido en disco (también los perfiles incluidos): debe
+    parsearse, no tener directivas desconocidas y (salvo Plano) tener al menos
+    un filtro activo válido (ESPECIFICACION 3.4/5.1).
+    """
     try:
         perfil = parsear_archivo(ruta)
     except (OSError, ValueError):
         return False, f"El perfil {archivo} no se pudo leer como texto de APO."
-    mensaje_coma = mensaje_preamp_con_coma(perfil.directivas_desconocidas)
-    if mensaje_coma:
-        return False, mensaje_coma
-    if len(perfil.filtros) < 1:
-        return False, f"El perfil {archivo} no tiene ningún filtro válido."
     if perfil.directivas_desconocidas:
+        mensaje_canal = mensaje_channel_no_soportado(perfil.directivas_desconocidas)
+        if mensaje_canal:
+            return False, mensaje_canal
+        mensaje_coma = mensaje_preamp_con_coma(perfil.directivas_desconocidas)
+        if mensaje_coma:
+            return False, mensaje_coma
         return False, f"El perfil {archivo} tiene líneas que no son de Equalizer APO."
+    if archivo != _PLANO and not any(f.activo for f in perfil.filtros):
+        return False, (
+            f"El perfil {archivo} no tiene ningún filtro activo válido."
+        )
     return True, None
 
 
@@ -404,43 +416,52 @@ def deshacer(rutas, estado: dict, forzar: bool = False):
             "configuración."
         )
 
-    aviso = _aviso_externo(rutas, estado, forzar)
-    if aviso is not None:
-        return aviso
-
     respaldos = _respaldos_fechados(rutas)  # cronológico: el más viejo primero
     if not respaldos:
         return resultado_ok("No hay cambios para deshacer.", {"deshizo": False})
 
-    # Elegir el respaldo más reciente restaurable: saltear (moviéndolos a
-    # `usados`) los que incluyan un perfil que ya no existe (ESPECIFICACION 5.3).
+    # Elegir el respaldo más reciente restaurable sin tocar archivos todavía:
+    # se saltean los que incluyan un perfil que ya no existe (ESPECIFICACION 5.3).
     perfiles_dir = Path(rutas.perfiles_dir) if rutas.perfiles_dir is not None else None
+    huerfanos = []
     elegido = None
-    omitidos = 0
     for respaldo in reversed(respaldos):
         try:
             texto_resp = respaldo.read_bytes().decode("utf-8", errors="replace")
         except OSError:
             texto_resp = ""
         archivo_inc = _archivo_desde_include(texto_resp)
-        huerfano = (
+        es_huerfano = (
             archivo_inc is not None
             and perfiles_dir is not None
             and not (perfiles_dir / archivo_inc).exists()
         )
-        if huerfano:
+        if es_huerfano:
+            huerfanos.append(respaldo)
+        else:
+            elegido = respaldo
+            break
+
+    def _mover_huerfanos() -> int:
+        movidos = 0
+        for huerfano in huerfanos:
             try:
                 Path(rutas.usados_dir).mkdir(parents=True, exist_ok=True)
-                os.replace(respaldo, Path(rutas.usados_dir) / respaldo.name)
-                omitidos += 1
+                os.replace(huerfano, Path(rutas.usados_dir) / huerfano.name)
+                movidos += 1
             except OSError:
                 pass  # si no se pudo mover, seguimos con el siguiente
-            continue
-        elegido = respaldo
-        break
+        return movidos
 
     if elegido is None:
+        _mover_huerfanos()
         return resultado_ok("No hay cambios para deshacer.", {"deshizo": False})
+
+    aviso = _aviso_externo(rutas, estado, forzar)
+    if aviso is not None:
+        return aviso  # sin efectos: no se movió ni restauró nada
+
+    omitidos = _mover_huerfanos()
 
     try:
         Path(rutas.usados_dir).mkdir(parents=True, exist_ok=True)

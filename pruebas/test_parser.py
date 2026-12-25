@@ -223,3 +223,14 @@ def test_mensaje_preamp_con_coma():
     # un Preamp con punto no dispara el mensaje
     ok = parsear_texto("Preamp: -6.2 dB\n")
     assert mensaje_preamp_con_coma(ok.directivas_desconocidas) is None
+
+
+def test_filtro_con_coma_decimal_es_invalido():
+    # ESPECIFICACION 3.1: los números de filtros usan punto decimal, no coma.
+    perfil = parsear_texto(
+        "Filter 1: ON PK Fc 1000,5 Hz Gain 3 dB Q 1,41\n"
+        "Filter 2: ON PK Fc 1000 Hz Gain 3,5 dB Q 1.41\n"
+        "Filter 3: ON PK Fc 1000 Hz Gain 3 dB Q 1.4\n"
+    )
+    assert [f.numero_linea for f in perfil.filtros] == [3]
+    assert [n for n, _ in perfil.lineas_invalidas] == [1, 2]

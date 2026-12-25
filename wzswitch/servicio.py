@@ -382,12 +382,18 @@ def siguiente_perfil(rutas, forzar: bool = False, estado=None, salidas=None):
         return problema
     _asegurar_incluidos(rutas)
     perfiles = _listar_crudo(rutas)
-    if not perfiles:
-        return resultado_error("No hay perfiles para ciclar.")
 
-    nombres = [p["archivo"] for p in perfiles]
+    # ESPECIFICACION 5.4: cicla solo entre perfiles con filtros (excluye Plano).
+    nombres = [
+        p["archivo"] for p in perfiles if _tiene_filtros(rutas, p["archivo"])
+    ]
+    if not nombres:
+        return resultado_error("No hay perfiles con filtros para ciclar.")
+
     actual = estado.get("perfil_activo")
-    if actual in nombres:
+    if actual == _PLANO:
+        indice = -1  # el actual es Plano: va al primero con filtros
+    elif actual in nombres:
         indice = nombres.index(actual)
     elif estado.get("ultimo_perfil") in nombres:
         indice = nombres.index(estado.get("ultimo_perfil"))
@@ -414,12 +420,12 @@ def configurar_equipo(rutas, estado=None, procesos=None):
     """Configuración de primer uso (T6, ruta A — ESPECIFICACION 7.3/8.3).
 
     Proceso normal: guardia M4 (si COD/launcher está abierto, pedir cerrarlo)
-    → detección M3 (clave **y** archivos reales) → si falta, helper elevado
-    (instalación silenciosa + `icacls`, un solo UAC) → sembrar incluidos →
-    aplicar `Juego` → marcar `primer_uso_completo`. Nunca escribe
-    `FxProperties` ni activa endpoints: la salida la marca el usuario en el
-    selector oficial. Si la clave de registro quedó huérfana, solo avisa (M3):
-    nunca borra nada del registro.
+    → detección M3 (clave **y** archivos reales) → helper elevado (un solo
+    UAC: instala en silencio si falta y concede permisos `icacls`; con APO ya
+    instalado no reinstala) → sembrar incluidos → aplicar `Juego` → marcar
+    `primer_uso_completo`. Nunca escribe `FxProperties` ni activa endpoints:
+    la salida la marca el usuario en el selector oficial. Si la clave de
+    registro quedó huérfana, solo avisa (M3): nunca borra nada del registro.
 
     `procesos` es inyectable para pruebas (pares `(nombre, ruta)`).
     """
@@ -447,39 +453,42 @@ def configurar_equipo(rutas, estado=None, procesos=None):
         )
 
     aviso_limitado = ""
-    if not info.get("instalado"):
-        # Un solo UAC: el helper elevado instala y concede permisos de escritura.
-        # El usuario se obtiene con whoami ANTES de elevar (7.3).
-        try:
-            usuario = instalacion_mod.obtener_usuario()
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return resultado_error(f"No se pudo obtener el usuario de Windows: {error}")
-        if not usuario:
-            return resultado_error("No se pudo obtener el usuario de Windows.")
+    if info.get("version_soportada") is False:
+        # Modo limitado (ESPECIFICACION 2.1): se avisa, no se instala nada.
+        aviso_limitado = (info.get("mensaje") or "").strip() + " "
 
-        instalacion_mod.borrar_setup_resultado(rutas.data_dir)
-        lanzado, mensaje = instalacion_mod.lanzar_helper(usuario, rutas.data_dir)
-        if not lanzado:
-            return resultado_error(
-                mensaje or "No se pudo lanzar el asistente de configuración."
-            )
-        resultado_helper = instalacion_mod.esperar_resultado_helper(rutas.data_dir)
-        if resultado_helper is None:
-            return resultado_error(
-                "El asistente de configuración no respondió. Reintentá desde la app."
-            )
-        if not resultado_helper.get("ok"):
-            return resultado_error(
-                resultado_helper.get("mensaje") or "La configuración falló.",
-                datos={"paso": resultado_helper.get("paso")},
-            )
+    # Un solo UAC: el helper elevado instala APO si falta y concede permisos
+    # de escritura (si APO ya está instalado, solo hace los permisos: no
+    # reinstala ni toca la activación). El usuario se obtiene con whoami
+    # ANTES de elevar (7.3).
+    try:
+        usuario = instalacion_mod.obtener_usuario()
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return resultado_error(f"No se pudo obtener el usuario de Windows: {error}")
+    if not usuario:
+        return resultado_error("No se pudo obtener el usuario de Windows.")
+
+    instalacion_mod.borrar_setup_resultado(rutas.data_dir)
+    lanzado, mensaje = instalacion_mod.lanzar_helper(usuario, rutas.data_dir)
+    if not lanzado:
+        return resultado_error(
+            mensaje or "No se pudo lanzar el asistente de configuración."
+        )
+    resultado_helper = instalacion_mod.esperar_resultado_helper(rutas.data_dir)
+    if resultado_helper is None:
+        return resultado_error(
+            "El asistente de configuración no respondió. Reintentá desde la app."
+        )
+    if not resultado_helper.get("ok"):
+        return resultado_error(
+            resultado_helper.get("mensaje") or "La configuración falló.",
+            datos={"paso": resultado_helper.get("paso")},
+        )
+    if not info.get("instalado"):
         # APO recién instalado: volver a resolver rutas (la carpeta de
         # configuración pudo aparecer con la instalación).
         rutas = resolver_rutas(data_dir=rutas.data_dir)
         info = registro_apo_mod.estado_instalacion()
-    elif info.get("version_soportada") is False:
-        # Modo limitado (ESPECIFICACION 2.1): se avisa, no se instala nada.
-        aviso_limitado = (info.get("mensaje") or "").strip() + " "
 
     # Primer uso (7.3): el aplicado conserva el config.txt original en
     # `backups\config_original.txt` y deja `Juego` activo.

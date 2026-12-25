@@ -39,7 +39,7 @@ def test_nombre_desde_properties_solo_dispositivo():
 
 
 def test_nombre_desde_properties_vacio():
-    assert disp._nombre_desde_properties({}) == "Dispositivo sin nombre"
+    assert disp._nombre_desde_properties({}) == "Salida de audio"
 
 
 def test_nombre_desde_properties_ignora_cadenas_vacias():
